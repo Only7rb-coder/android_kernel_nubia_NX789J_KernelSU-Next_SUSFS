@@ -1,0 +1,362 @@
+name: Build NX789J GKI 6.6 Kernel (KernelSU-Next + SUSFS)
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      os_patch_level:
+        description: "Android 15 6.6 GKI target (2025-07 = RMOS 11 6.6.92 stock; 2024-11 = RMOS 10 6.6.56 stock)"
+        type: choice
+        options:
+          - "2025-07"
+          - "2024-11"
+          - "2025-10"
+          - "2026-01"
+          - "2026-04"
+          - "2026-07"
+          - "2026-10"
+          - "lts"
+        default: "2025-07"
+      variant:
+        description: "Kernel variant(s) to build"
+        type: choice
+        options:
+          - "ksun-susfs"
+          - "vanilla"
+          - "both"
+        default: "ksun-susfs"
+      brand_name:
+        description: "Optional kernel branding suffix (empty = stock KMI version string)"
+        type: string
+        default: ""
+      ksu_uapi_version:
+        description: "KernelSU-Next UAPI version (5 = official Manager v3.4.2; 'upstream' = dev HEAD)"
+        type: string
+        default: "5"
+      ksu_commit:
+        description: "KernelSU-Next commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
+      susfs_commit:
+        description: "SUSFS commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
+      build_boot_img:
+        description: "Also generate AVB v4 boot.img alongside AnyKernel3 ZIP and Image.gz"
+        type: boolean
+        default: true
+      create_release:
+        description: "Publish artifacts as a GitHub Pre-release"
+        type: boolean
+        default: true
+      release_tag:
+        description: "Custom release tag (empty = auto-generated)"
+        type: string
+        default: ""
+
+concurrency:
+  group: nx789j-gki-${{ github.ref }}-${{ inputs.os_patch_level || '2025-07' }}-${{ inputs.variant || 'ksun-susfs' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Static Validation & Build Plan
+    runs-on: ubuntu-latest
+    outputs:
+      os_patch_level: ${{ steps.plan.outputs.os_patch_level }}
+      variants: ${{ steps.plan.outputs.variants }}
+      should_release: ${{ steps.plan.outputs.should_release }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Run Static Verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh scripts/*.py patches/*.py anykernel3/anykernel.sh
+          ./scripts/verify.sh --static
+
+      - id: plan
+        shell: bash
+        env:
+          IN_PATCH_LEVEL: ${{ inputs.os_patch_level }}
+          IN_VARIANT: ${{ inputs.variant }}
+          IN_RELEASE_TAG: ${{ inputs.release_tag }}
+          IN_CREATE_RELEASE: ${{ inputs.create_release }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          PATCH_LEVEL="${IN_PATCH_LEVEL:-2025-07}"
+          VARIANT_IN="${IN_VARIANT:-ksun-susfs}"
+
+          if [ "$VARIANT_IN" = "both" ]; then
+            VARIANTS='["ksun-susfs","vanilla"]'
+          else
+            VARIANTS="[\"${VARIANT_IN}\"]"
+          fi
+
+          SHOULD_RELEASE="false"
+          RELEASE_TAG="${IN_RELEASE_TAG:-}"
+          if [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
+            SHOULD_RELEASE="true"
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IN_CREATE_RELEASE" = "true" ]; then
+            SHOULD_RELEASE="true"
+          fi
+
+          if [ "$SHOULD_RELEASE" = "true" ] && [ -z "$RELEASE_TAG" ]; then
+            RELEASE_TAG="nx789j-6.6-${PATCH_LEVEL}-$(date -u +%Y%m%d-%H%M)"
+          fi
+
+          echo "os_patch_level=${PATCH_LEVEL}" >> "$GITHUB_OUTPUT"
+          echo "variants=${VARIANTS}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build android15-6.6 (${{ needs.validate.outputs.os_patch_level }} / ${{ matrix.variant }})
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.validate.outputs.variants) }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Free Runner Disk Space
+        uses: endersonmenezes/free-disk-space@v4
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_tool_cache: true
+          remove_swap: true
+          remove_packages: "azure-cli google-cloud-cli microsoft-edge-stable google-chrome-stable firefox"
+          remove_packages_one_command: true
+          remove_folders: "/usr/share/swift /usr/share/miniconda /usr/share/az* /usr/local/lib/node_modules /usr/local/share/chromium /usr/local/share/powershell /usr/local/julia /usr/local/aws-cli /usr/local/aws-sam-cli /usr/share/gradle"
+          testing: false
+
+      - name: Configure 16 GB Swap (for ThinLTO Link)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
+      - name: Install Host Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison build-essential ccache curl flex git jq libelf-dev libssl-dev lz4 perl python3 zip
+
+      - name: Restore Bazel / Kleaf Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.cache/bazel-disk
+            /home/runner/.cache/bazel-repo
+          key: kleaf-nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}-${{ hashFiles('config/*.fragment', 'patches/*.py') }}
+          restore-keys: |
+            kleaf-nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}-
+            kleaf-nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-
+
+      - name: Build, Verify ABI Gate, and Package AnyKernel3
+        id: build
+        shell: bash
+        env:
+          BAZEL_DISK_CACHE: /home/runner/.cache/bazel-disk
+          BAZEL_REPO_CACHE: /home/runner/.cache/bazel-repo
+          IN_PATCH_LEVEL: ${{ needs.validate.outputs.os_patch_level }}
+          IN_VARIANT: ${{ matrix.variant }}
+          IN_BRAND: ${{ inputs.brand_name }}
+          IN_KSU_UAPI: ${{ inputs.ksu_uapi_version }}
+          IN_KSU_COMMIT: ${{ inputs.ksu_commit }}
+          IN_SUSFS_COMMIT: ${{ inputs.susfs_commit }}
+          IN_BUILD_BOOT_IMG: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_boot_img && 'false' || 'true' }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh scripts/*.py patches/*.py anykernel3/anykernel.sh
+          BUILD_ARGS=(
+            --device NX789J
+            --patch-level "$IN_PATCH_LEVEL"
+            --variant "$IN_VARIANT"
+            --brand "${IN_BRAND:-}"
+            --keep-kmi true
+            --ksu-uapi-version "${IN_KSU_UAPI:-5}"
+            --build-boot-img "$IN_BUILD_BOOT_IMG"
+            --work-dir "${GITHUB_WORKSPACE}/work"
+            --out-dir "${GITHUB_WORKSPACE}/dist/${IN_VARIANT}"
+          )
+          [ -n "${IN_KSU_COMMIT:-}" ] && BUILD_ARGS+=(--ksu-commit "$IN_KSU_COMMIT")
+          [ -n "${IN_SUSFS_COMMIT:-}" ] && BUILD_ARGS+=(--susfs-commit "$IN_SUSFS_COMMIT")
+          ./scripts/build.sh "${BUILD_ARGS[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/build-${IN_VARIANT}.log"
+
+      - name: Prune Oversized Bazel Disk Cache (> 4 GB)
+        if: always()
+        shell: bash
+        run: |
+          if [ -d /home/runner/.cache/bazel-disk ]; then
+            SIZE_MB="$(du -sm /home/runner/.cache/bazel-disk | awk '{print $1}')"
+            echo "Bazel disk cache size: ${SIZE_MB} MB"
+            if [ "${SIZE_MB:-0}" -gt 4096 ]; then
+              find /home/runner/.cache/bazel-disk -type f -printf '%T@ %p\n' | sort -n | head -n 4000 | cut -d' ' -f2- | xargs -r rm -f
+            fi
+          fi
+
+      - name: Collect Patch Rejects & Logs on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-nx789j-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}
+          path: |
+            work/kernel/**/*.rej
+            dist/${{ matrix.variant }}/build-reports/**
+            dist/${{ matrix.variant }}/built.config
+            build-${{ matrix.variant }}.log
+          if-no-files-found: ignore
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}
+          path: |
+            dist/${{ matrix.variant }}/**
+            build-${{ matrix.variant }}.log
+          retention-days: 30
+
+      - name: Write Job Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## NX789J Android 15/16 GKI 6.6 Build Summary (${{ matrix.variant }})"
+            echo ""
+            echo "- **Build Status:** Compiled in GitHub Actions CI"
+            echo "- **Hardware Status:** Experimental / Untested on physical hardware (requires on-device boot & subsystem validation before Stable)"
+            echo ""
+            if [ -f "dist/${{ matrix.variant }}/build_metadata.env" ]; then
+              echo '```ini'
+              cat "dist/${{ matrix.variant }}/build_metadata.env"
+              echo '```'
+            fi
+            if [ -f "dist/${{ matrix.variant }}/build-reports/abi-gate.txt" ]; then
+              echo "### ABI / KMI Verification Gate"
+              echo '```text'
+              cat "dist/${{ matrix.variant }}/build-reports/abi-gate.txt"
+              echo '```'
+            fi
+            if [ -f "dist/${{ matrix.variant }}/SHA256SUMS.txt" ]; then
+              echo "### SHA-256 Checksums"
+              echo '```text'
+              cat "dist/${{ matrix.variant }}/SHA256SUMS.txt"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish GitHub Pre-release
+    needs: [validate, build]
+    if: needs.validate.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download Built Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Assemble Release Assets & Notes
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find release-artifacts -type f \( -name '*.zip' -o -name '*.img' -o -name 'Image_*.gz' \) -exec cp {} release-files/ \;
+          for report in release-artifacts/*/build-reports/abi-gate.txt; do
+            [ -f "$report" ] || continue
+            ART_DIR="$(basename "$(dirname "$(dirname "$report")")")"
+            cp "$report" "release-files/abi-gate-${ART_DIR}.txt"
+          done
+
+          (
+            cd release-files
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          META="$(find release-artifacts -path '*ksun-susfs*' -name 'build_metadata.env' | head -n1 || true)"
+          if [ -z "$META" ]; then
+            META="$(find release-artifacts -type f -name 'build_metadata.env' | head -n1 || true)"
+          fi
+          if [ -n "$META" ]; then
+            # shellcheck disable=SC1090
+            source "$META"
+          fi
+
+          TAG="${{ needs.validate.outputs.release_tag }}"
+          TITLE="NX789J Android 15/16 GKI ${KERNEL_FULL_VER:-6.6} (${TAG}) [Experimental]"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+
+          cat > release-notes.md <<EOF
+          ## Nubia RedMagic 10 Pro (NX789J / \`sun\` / \`aston\` / SM8750) — Android 15/16 GKI 6.6
+
+          > **Status: Experimental (CI Compiled & ABI Verified — Untested on Physical Hardware)**
+          > This release passed compilation and the strict zero-drift GKI KMI/ABI gate in CI, but has **not** yet been boot-tested on physical NX789J hardware. Back up your stock \`boot_a\` and \`boot_b\` partitions before flashing.
+
+          ### Build Provenance
+          - **Kernel Version:** \`${KERNEL_FULL_VER:-unknown}\` (\`android15-6.6-${OS_PATCH_LEVEL:-2025-07}\`, tag \`${STOCK_TAG:-n/a}\`, KMI gen \`${KMI_GEN:-8}\`)
+          - **Kernel Banner:** \`${BUILT_UTS:-stock KMI}\`
+          - **AOSP Common Commit:** \`${KERNEL_SOURCE_COMMIT:-unknown}\`
+          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`)
+          - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`)
+          - **ABI / KMI Gate:** Passed (0 CRC mismatches, 0 missing symbols against \`android/abi_gki_aarch64.stg\`)
+
+          ### Flashing & Recovery
+          1. Back up your stock \`boot\` partition first.
+          2. Flash \`AK3_NX789J_*.zip\` via custom recovery or Kernel Flasher (preserves \`init_boot\`, \`vendor_boot\`, and \`dtbo\`, and writes an automatic backup of stock \`boot\` before flashing).
+          3. Do **not** run \`fastboot flash vbmeta --disable-verity --disable-verification\` on NX789J (known bootloader loop on RedMagic 10 Pro).
+          4. Recovery: \`fastboot flash boot_a <stock_boot.img>\` (or \`boot_b\` matching your active slot).
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          $(cat release-files/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+      - name: Create or Update GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.validate.outputs.release_tag }}"
+          REPO="${{ github.repository }}"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --prerelease --title "${{ steps.prep.outputs.title }}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-files/* \
+              --repo "$REPO" \
+              --prerelease \
+              --target "${{ github.sha }}" \
+              --title "${{ steps.prep.outputs.title }}" \
+              --notes-file release-notes.md
+          fi

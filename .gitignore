@@ -1,0 +1,12 @@
+work/
+dist/
+out/
+.cache/
+*.rej
+*.orig
+*.img
+*.zip
+Image*
+__pycache__/
+*.pyc
+.DS_Store

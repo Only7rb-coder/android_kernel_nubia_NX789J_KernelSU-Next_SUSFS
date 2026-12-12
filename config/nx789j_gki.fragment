@@ -1,0 +1,17 @@
+# Nubia RedMagic 10 Pro (NX789J / SM8750 / sun / aston) — Android 15 GKI 6.6 Base Fragment
+#
+# Strict KMI / ABI discipline:
+#   - Every option below is zero-CRC-drift against android/abi_gki_aarch64.stg.
+#   - Do NOT enable CONFIG_FANOTIFY (expands struct user_namespace & fsnotify_group -> breaks KMI)
+#     or options that alter exported kernel struct layouts required by stock vendor .ko modules.
+#   - OverlayFS + TMPFS xattr/POSIX ACL support KernelSU-Next Magic Mount and OverlayFS modules cleanly.
+
+CONFIG_OVERLAY_FS=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+
+# Security defaults (zero KMI struct layout impact)
+CONFIG_SECURITY_DMESG_RESTRICT=y
+CONFIG_BPF_UNPRIV_DEFAULT_OFF=y

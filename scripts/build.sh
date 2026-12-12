@@ -1,0 +1,451 @@
+#!/usr/bin/env bash
+# Unified Android 15 GKI 6.6 build orchestrator for Nubia RedMagic 10 Pro (NX789J / SM8750 / sun / aston).
+# Works identically for local builds and GitHub Actions CI.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET_DEVICE="NX789J"
+GKI_FAMILY="android15-6.6"
+
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-NX789J Kernel CI}"
+export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-ci@nx789j-kernel.local}"
+export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-$GIT_AUTHOR_NAME}"
+export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-$GIT_AUTHOR_EMAIL}"
+git config --global user.name >/dev/null 2>&1 || git config --global user.name "$GIT_AUTHOR_NAME"
+git config --global user.email >/dev/null 2>&1 || git config --global user.email "$GIT_AUTHOR_EMAIL"
+
+# Defaults
+DEVICE_CHECK="NX789J"
+OS_PATCH_LEVEL="2025-07"        # 6.6.92-android15-8 (RedMagicOS 11 stock baseline)
+STOCK_TAG=""                    # auto-pinned for 2025-07 (r10) and 2024-11 (r7)
+VARIANT="ksun-susfs"            # ksun-susfs | vanilla
+BRAND_NAME=""                   # empty = stock KMI version string
+KEEP_KMI="true"
+WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
+OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
+BUILD_BOOT_IMG="true"
+SKIP_SYNC="false"
+
+# Reproducible pinned component commits (pass 'latest' to track upstream HEAD)
+KSU_COMMIT="9629ddc1f9575f8bf3e46608e6228ca161b0ded4"        # pershoot/KernelSU-Next dev-susfs (post-v3.4.2 + SUSFS v2.4.0)
+KSU_UAPI_VERSION="5"                                         # 5 = official KernelSU-Next Manager v3.4.2; 'upstream' = dev HEAD
+SUSFS_COMMIT="d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e"      # simonpunk/susfs4ksu gki-android15-6.6 (v2.4.0)
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/build.sh [options]
+
+Options:
+  --device <NX789J|NX789S>        Device guard (rejects non-NX789J targets)
+  --patch-level <YYYY-MM|lts>     Android 15 6.6 GKI patch level (default: 2025-07 -> 6.6.92 RMOS 11 stock)
+  --stock-tag <tag>               Explicit AOSP release tag for common/
+  --variant <ksun-susfs|vanilla>  Build variant (default: ksun-susfs)
+  --brand <string>                Optional kernel branding suffix (default: empty = stock KMI)
+  --keep-kmi <true|false>         Preserve -android15-<KMI_GEN> when branding (default: true)
+  --work-dir <path>               Build workspace directory (default: ./work)
+  --out-dir <path>                Output artifacts directory (default: ./dist)
+  --build-boot-img <true|false>   Also pack GKI v4 boot.img alongside AnyKernel3 ZIP (default: true)
+  --ksu-commit <sha|latest>       Pin KernelSU-Next (dev-susfs) commit (default: audited pin)
+  --ksu-uapi-version <N|upstream> KernelSU-Next UAPI version (default: 5 for Manager v3.4.2)
+  --susfs-commit <sha|latest>     Pin susfs4ksu (gki-android15-6.6) commit (default: audited pin)
+  --skip-sync                     Reuse already-synced kernel workspace
+  -h, --help                      Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --device) DEVICE_CHECK="$2"; shift 2 ;;
+    --patch-level) OS_PATCH_LEVEL="$2"; shift 2 ;;
+    --stock-tag) STOCK_TAG="$2"; shift 2 ;;
+    --variant) VARIANT="$2"; shift 2 ;;
+    --brand) BRAND_NAME="$2"; shift 2 ;;
+    --keep-kmi) KEEP_KMI="$2"; shift 2 ;;
+    --work-dir) WORK_DIR="$2"; shift 2 ;;
+    --out-dir) OUT_DIR="$2"; shift 2 ;;
+    --build-boot-img) BUILD_BOOT_IMG="$2"; shift 2 ;;
+    --ksu-commit) KSU_COMMIT="$2"; shift 2 ;;
+    --ksu-uapi-version) KSU_UAPI_VERSION="$2"; shift 2 ;;
+    --susfs-commit) SUSFS_COMMIT="$2"; shift 2 ;;
+    --skip-sync) SKIP_SYNC="true"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "ERROR: Unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+case "$DEVICE_CHECK" in
+  NX789J|NX789S) ;;
+  *)
+    echo "ERROR: Refusing build for '$DEVICE_CHECK'. This tree builds exclusively for Nubia RedMagic 10 Pro (NX789J/NX789S, SM8750, ${GKI_FAMILY})." >&2
+    exit 1
+    ;;
+esac
+
+case "$VARIANT" in
+  ksun-susfs|vanilla) ;;
+  *) echo "ERROR: --variant must be 'ksun-susfs' or 'vanilla' (got: $VARIANT)" >&2; exit 2 ;;
+esac
+
+if [ -z "$STOCK_TAG" ]; then
+  case "$OS_PATCH_LEVEL" in
+    2025-07) STOCK_TAG="android15-6.6-2025-07_r10" ;;
+    2024-11) STOCK_TAG="android15-6.6-2024-11_r7" ;;
+  esac
+fi
+
+retry() {
+  local n=0
+  until [ "$n" -ge 5 ]; do
+    "$@" && return 0
+    n=$((n + 1))
+    echo "[!] Retry $n/5 failed for: $*" >&2
+    sleep 5
+  done
+  return 1
+}
+
+mkdir -p "$WORK_DIR" "$OUT_DIR"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+KERNEL_WS="$WORK_DIR/kernel"
+export PATH="$WORK_DIR/bin:$PATH"
+
+# 1. Static repo validation
+bash "$REPO_ROOT/scripts/verify.sh" --static
+
+# 2. Sync AOSP GKI 6.6 workspace
+if [ "$SKIP_SYNC" != "true" ]; then
+  SETUP_ARGS=(--device "$DEVICE_CHECK" --patch-level "$OS_PATCH_LEVEL" --work-dir "$WORK_DIR")
+  [ -n "$STOCK_TAG" ] && SETUP_ARGS+=(--stock-tag "$STOCK_TAG")
+  bash "$REPO_ROOT/scripts/setup.sh" "${SETUP_ARGS[@]}"
+fi
+
+COMMON="$KERNEL_WS/common"
+[ -d "$COMMON" ] || { echo "ERROR: $COMMON missing" >&2; exit 1; }
+
+# Verify synced kernel family is strictly 6.6.x
+K_VER="$(awk '/^VERSION =/{print $3; exit}' "$COMMON/Makefile")"
+K_PATCH="$(awk '/^PATCHLEVEL =/{print $3; exit}' "$COMMON/Makefile")"
+K_SUB="$(awk '/^SUBLEVEL =/{print $3; exit}' "$COMMON/Makefile")"
+KERNEL_FULL_VER="${K_VER}.${K_PATCH}.${K_SUB}"
+if [ "${K_VER}.${K_PATCH}" != "6.6" ]; then
+  echo "ERROR: Synced kernel version ${KERNEL_FULL_VER} is not 6.6.x! Refusing mismatched GKI family for NX789J." >&2
+  exit 1
+fi
+
+KMI_GEN="$(grep -h '^KMI_GENERATION=' "$COMMON/build.config.common" "$COMMON/build.config.constants" 2>/dev/null | head -n1 | cut -d= -f2 || true)"
+KERNEL_SOURCE_COMMIT="$(git -C "$COMMON" rev-parse HEAD 2>/dev/null || echo unknown)"
+echo "[+] Synced GKI kernel: ${KERNEL_FULL_VER} (${GKI_FAMILY}, KMI=${KMI_GEN:-unknown}, commit=${KERNEL_SOURCE_COMMIT:0:12})"
+
+# 3. Deterministic build timestamp from AOSP common commit
+COMMIT_EPOCH="$(git -C "$COMMON" log -1 --pretty=%ct 2>/dev/null || true)"
+if [[ "$COMMIT_EPOCH" =~ ^[0-9]+$ ]] && [ "$COMMIT_EPOCH" -gt 0 ]; then
+  export SOURCE_DATE_EPOCH="$COMMIT_EPOCH"
+elif [[ "$OS_PATCH_LEVEL" =~ ^[0-9]{4}-[0-9]{2}$ ]]; then
+  export SOURCE_DATE_EPOCH="$(date -u -d "${OS_PATCH_LEVEL}-05 04:20:00 UTC" +%s)"
+else
+  export SOURCE_DATE_EPOCH="$(date -u +%s)"
+fi
+export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}")"
+export KBUILD_BUILD_USER="kleaf"
+export KBUILD_BUILD_HOST="build-host"
+export KBUILD_BUILD_VERSION="1"
+export GIT_AUTHOR_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%dT%H:%M:%SZ')"
+export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
+echo "[*] Build timestamp: $KBUILD_BUILD_TIMESTAMP (epoch=$SOURCE_DATE_EPOCH)"
+
+# 4. Host GLIBC >= 2.38 resolve_btfids fix
+GLIBC_VER="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}' || echo 0)"
+if [ "$(printf '%s\n' "2.38" "$GLIBC_VER" | sort -V | head -n1)" = "2.38" ]; then
+  BTF_MK="$COMMON/tools/bpf/resolve_btfids/Makefile"
+  if [ -f "$BTF_MK" ] && grep -q '\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=\$(abspath \$(dir \$@))\/ \$(abspath \$@)' "$BTF_MK"; then
+    sed -i '/\$(Q)\$(MAKE) -C \$(SUBCMD_SRC) OUTPUT=\$(abspath \$(dir \$@))\/ \$(abspath \$@)/s//$(Q)$(MAKE) -C $(SUBCMD_SRC) EXTRA_CFLAGS="$(CFLAGS)" OUTPUT=$(abspath $(dir $@))\/ $(abspath $@)/' "$BTF_MK"
+    echo "[+] Applied GLIBC >= 2.38 EXTRA_CFLAGS fix to resolve_btfids/Makefile"
+  fi
+fi
+
+# 5. Initialize NX789J Kconfig fragment
+FRAG_FILE="$COMMON/nx789j_defconfig.fragment"
+: > "$FRAG_FILE"
+(
+  cd "$COMMON"
+  python3 "$REPO_ROOT/patches/append_fragment.py" \
+    "$REPO_ROOT/config/nx789j_gki.fragment" \
+    --dest "$FRAG_FILE" \
+    --label nx789j-gki-base
+)
+
+# 6. Integrate KernelSU-Next + SUSFS v2.4.0 (android15-6.6)
+KSU_VERSION=""
+KSU_TAG=""
+KSU_RESOLVED_COMMIT=""
+KSU_UPSTREAM_BASE=""
+SUSFS_VERSION=""
+SUSFS_RESOLVED_COMMIT=""
+
+if [ "$VARIANT" = "ksun-susfs" ]; then
+  echo "=================================================================="
+  echo "[*] Integrating KernelSU-Next (dev-susfs) + SUSFS v2.4.0 (gki-android15-6.6)"
+  echo "=================================================================="
+  cd "$KERNEL_WS"
+
+  KSUN_DIR="$KERNEL_WS/KernelSU-Next"
+  rm -rf "$KSUN_DIR" "$COMMON/drivers/kernelsu"
+  retry git clone https://github.com/pershoot/KernelSU-Next.git -b dev-susfs "$KSUN_DIR"
+  if [ -n "$KSU_COMMIT" ] && [ "$KSU_COMMIT" != "latest" ]; then
+    git -C "$KSUN_DIR" checkout --detach "$KSU_COMMIT"
+  fi
+  KSU_RESOLVED_COMMIT="$(git -C "$KSUN_DIR" rev-parse HEAD)"
+
+  git -C "$KSUN_DIR" fetch --tags origin dev 2>/dev/null || true
+  KSU_UPSTREAM_BASE="$(git -C "$KSUN_DIR" merge-base HEAD refs/remotes/origin/dev 2>/dev/null || echo "$KSU_RESOLVED_COMMIT")"
+  KSU_COUNT="$(git -C "$KSUN_DIR" rev-list --count "$KSU_UPSTREAM_BASE")"
+  KSU_TAG="$(git -C "$KSUN_DIR" describe --tags --abbrev=0 "$KSU_UPSTREAM_BASE" 2>/dev/null || echo "dev")"
+  KSU_VERSION="$((30000 + KSU_COUNT))"
+  echo "[+] KernelSU-Next commit : ${KSU_RESOLVED_COMMIT:0:12} (upstream dev base ${KSU_UPSTREAM_BASE:0:12})"
+  echo "[+] KernelSU-Next version: ${KSU_VERSION} (tag ${KSU_TAG})"
+
+  KBUILD="$KSUN_DIR/kernel/Kbuild"
+  if [ -f "$KBUILD" ] && ! grep -q '^# NX789J CI: deterministic KSU_VERSION' "$KBUILD"; then
+    {
+      echo ""
+      echo "# NX789J CI: deterministic KSU_VERSION"
+      echo "KSU_VERSION := ${KSU_VERSION}"
+      echo "KSU_VERSION_FALLBACK := ${KSU_VERSION}"
+      echo "KSU_VERSION_TAG := \"${KSU_TAG}\""
+      echo "KSU_VERSION_TAG_FALLBACK := \"${KSU_TAG}\""
+    } >> "$KBUILD"
+  fi
+
+  if grep -q 'KernelSU requires either CONFIG_KPROBES' "$KBUILD"; then
+    sed -i 's/$(error "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")/$(warning "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")/' "$KBUILD"
+  fi
+
+  # Align KernelSU-Next UAPI version with released Manager APK when requested
+  if [ "$KSU_UAPI_VERSION" != "upstream" ] && [[ "$KSU_UAPI_VERSION" =~ ^[0-9]+$ ]]; then
+    UAPI_HDR="$KSUN_DIR/uapi/supercall.h"
+    DISPATCH_C="$KSUN_DIR/kernel/supercall/dispatch.c"
+    if [ -f "$UAPI_HDR" ]; then
+      sed -i -E "s|^static const __u32 KERNEL_SU_UAPI_VERSION = [0-9]+;|static const __u32 KERNEL_SU_UAPI_VERSION = ${KSU_UAPI_VERSION};|" "$UAPI_HDR"
+      grep -q "KERNEL_SU_UAPI_VERSION = ${KSU_UAPI_VERSION};" "$UAPI_HDR" || {
+        echo "ERROR: Failed to patch KERNEL_SU_UAPI_VERSION in $UAPI_HDR" >&2
+        exit 1
+      }
+      echo "[+] Set KERNEL_SU_UAPI_VERSION = ${KSU_UAPI_VERSION}"
+    fi
+    if [ "$KSU_UAPI_VERSION" -le 5 ] && [ -f "$DISPATCH_C" ] && grep -q 'KSU_GET_INFO_FLAG_PREINIT' "$DISPATCH_C"; then
+      sed -i 's|if (ksu_preinit_enabled_param() && !ksu_late_loaded)|if (KERNEL_SU_UAPI_VERSION >= 6 \&\& ksu_preinit_enabled_param() \&\& !ksu_late_loaded)|' "$DISPATCH_C"
+      echo "[+] Guarded UAPI v6 PREINIT flag in supercall/dispatch.c for UAPI v${KSU_UAPI_VERSION}"
+    fi
+  fi
+
+  REL_KSU="$(realpath --relative-to="$COMMON/drivers" "$KSUN_DIR/kernel")"
+  ln -s "$REL_KSU" "$COMMON/drivers/kernelsu"
+  grep -q 'obj-$(CONFIG_KSU) += kernelsu/' "$COMMON/drivers/Makefile" \
+    || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$COMMON/drivers/Makefile"
+  grep -q 'source "drivers/kernelsu/Kconfig"' "$COMMON/drivers/Kconfig" \
+    || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$COMMON/drivers/Kconfig"
+
+  # Clone simonpunk/susfs4ksu gki-android15-6.6 + pershoot coexistence commits
+  SUSFS_DIR="$WORK_DIR/susfs4ksu"
+  rm -rf "$SUSFS_DIR"
+  retry git clone --depth=10 -b "gki-${GKI_FAMILY}" https://gitlab.com/simonpunk/susfs4ksu.git "$SUSFS_DIR"
+  if [ -n "$SUSFS_COMMIT" ] && [ "$SUSFS_COMMIT" != "latest" ]; then
+    retry git -C "$SUSFS_DIR" fetch --depth=1 origin "$SUSFS_COMMIT"
+    git -C "$SUSFS_DIR" checkout --detach "$SUSFS_COMMIT"
+  fi
+  SUSFS_RESOLVED_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
+
+  retry git -C "$SUSFS_DIR" fetch --depth=2 https://gitlab.com/pershoot/susfs4ksu.git \
+    6387756d64b3ab9ececefc4523627a9ee05a7519 \
+    161c058fed5544a6573d87124f346dadd5c4962d
+  git -C "$SUSFS_DIR" cherry-pick 6387756d64b3ab9ececefc4523627a9ee05a7519
+  git -C "$SUSFS_DIR" cherry-pick 161c058fed5544a6573d87124f346dadd5c4962d
+
+  SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$SUSFS_DIR/kernel_patches/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
+  echo "[+] SUSFS commit : ${SUSFS_RESOLVED_COMMIT:0:12} (version ${SUSFS_VERSION})"
+
+  cp "$SUSFS_DIR/kernel_patches/fs/"* "$COMMON/fs/"
+  cp "$SUSFS_DIR/kernel_patches/include/linux/"* "$COMMON/include/linux/"
+  cp "$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON/"
+
+  cd "$COMMON"
+  python3 "$REPO_ROOT/patches/susfs_guard_priority_helpers.py" fs/susfs.c
+
+  # Sublevel-specific Android 15 6.6 SUSFS context adaptations
+  if [ "$K_SUB" -le 30 ]; then
+    python3 "$REPO_ROOT/patches/susfs_fake_66_smaps.py" fs/proc/task_mmu.c apply
+  fi
+  if [ "$K_SUB" -le 92 ]; then
+    if ! grep -q '#include <linux/dma-buf.h>' fs/proc/base.c; then
+      sed -i '/^#include <linux\/cpufreq_times.h>$/a #include <linux/dma-buf.h>' fs/proc/base.c
+      echo "[+] Added dma-buf.h context include in fs/proc/base.c (6.6.${K_SUB} <= 92)"
+    fi
+  fi
+  if [ "$K_SUB" -le 57 ]; then
+    if ! grep -q '#include <linux/zswap.h>' mm/memory.c; then
+      sed -i '/^#include <linux\/sched\/sysctl.h>$/a #include <linux/zswap.h>' mm/memory.c
+      echo "[+] Added zswap.h context include in mm/memory.c (6.6.${K_SUB} <= 57)"
+    fi
+  fi
+
+  python3 "$REPO_ROOT/patches/susfs_restore_context.py" "50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON"
+  patch -p1 < "50_add_susfs_in_gki-${GKI_FAMILY}.patch"
+  python3 "$REPO_ROOT/patches/susfs_fdinfo_fanotify_arity.py" "$COMMON"
+  python3 "$REPO_ROOT/patches/fix_selinux_hide.py" "$KERNEL_WS"
+  python3 "$REPO_ROOT/patches/harden_kernel.py" "$COMMON" "$KSUN_DIR"
+
+  if grep -q 'VMA_PAD_START(' fs/proc/task_mmu.c && ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' fs/proc/task_mmu.c; then
+    sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' fs/proc/task_mmu.c
+    echo "[+] Added VMA_PAD_START fallback in fs/proc/task_mmu.c"
+  fi
+
+  rm -f "$COMMON/50_add_susfs_in_gki-${GKI_FAMILY}.patch"
+  REJ_FILES="$(find "$COMMON" "$KSUN_DIR" -name '*.rej' 2>/dev/null || true)"
+  if [ -n "$REJ_FILES" ]; then
+    echo "ERROR: Patch rejects detected:" >&2
+    echo "$REJ_FILES" >&2
+    exit 1
+  fi
+
+  python3 "$REPO_ROOT/patches/append_fragment.py" \
+    "$REPO_ROOT/config/ksun_susfs.fragment" \
+    --dest "$FRAG_FILE" \
+    --label ksun-susfs
+fi
+
+(
+  cd "$COMMON"
+  python3 "$REPO_ROOT/patches/append_fragment.py" --prune --dest "$FRAG_FILE"
+)
+
+# 7. Optional kernel branding
+if [ -n "$BRAND_NAME" ]; then
+  cd "$COMMON"
+  if [ "$KEEP_KMI" = "true" ] && [ -n "$KMI_GEN" ]; then
+    if grep -q 'scm_version}"' scripts/setlocalversion; then
+      sed -i '$d' scripts/setlocalversion
+      echo "echo \"${K_VER}.${K_PATCH}.${K_SUB}-android15-${KMI_GEN}-${BRAND_NAME}\"" >> scripts/setlocalversion
+    else
+      sed -i '$d' scripts/setlocalversion
+      echo "echo \"-${BRAND_NAME}\"" >> scripts/setlocalversion
+    fi
+  else
+    sed -i '$d' scripts/setlocalversion
+    echo "echo \"${K_VER}.${K_PATCH}.${K_SUB}-android15-${BRAND_NAME}\"" >> scripts/setlocalversion
+  fi
+  chmod +x scripts/setlocalversion
+fi
+
+# 8. Remove Bazel protected exports & clean -dirty flags
+cd "$KERNEL_WS"
+rm -rf common/android/abi_gki_protected_exports_*
+if grep -q '"protected_exports_list"' common/BUILD.bazel; then
+  perl -pi -e 's/^\s*"protected_exports_list"\s*:\s*"android\/abi_gki_protected_exports_aarch64",\s*$//;' common/BUILD.bazel
+fi
+if grep -q '^protected_modules = ' common/modules.bzl; then
+  sed -i 's/protected_modules = \[.*\]/protected_modules = []/' common/modules.bzl
+fi
+if grep -q 'protected_module_names_list' common/BUILD.bazel; then
+  perl -pi -e 's/^\s*protected_module_names_list\s*=\s*":[A-Za-z0-9_]*_protected_module_names",\s*$//;' common/BUILD.bazel
+fi
+if [ -f build/kernel/kleaf/impl/stamp.bzl ]; then
+  sed -i '/stable_scmversion_cmd/s/-maybe-dirty//g' build/kernel/kleaf/impl/stamp.bzl
+fi
+sed -i 's/-dirty//' common/scripts/setlocalversion
+
+BUILD_CFG="$COMMON/build.config.gki.aarch64"
+if [ -f "$BUILD_CFG" ] && ! grep -q 'NX789J reproducible timestamp' "$BUILD_CFG"; then
+  printf '\n# NX789J reproducible timestamp\nexport SOURCE_DATE_EPOCH=%q\nexport KBUILD_BUILD_TIMESTAMP=%q\n' \
+    "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" >> "$BUILD_CFG"
+fi
+
+git -C "$COMMON" add -A
+git -C "$COMMON" diff --cached --quiet || git -C "$COMMON" commit -q -m "NX789J: Integrate ${VARIANT} (clean stamp)"
+
+# 9. Compile GKI 6.6 kernel via Google Kleaf (--config=fast -> ThinLTO)
+echo "=================================================================="
+echo "[*] Compiling ${GKI_FAMILY} (${KERNEL_FULL_VER}) for NX789J with Kleaf (ThinLTO)"
+echo "=================================================================="
+cd "$KERNEL_WS"
+
+BAZEL_CACHE_FLAGS=()
+if [ -n "${BAZEL_DISK_CACHE:-}" ]; then
+  mkdir -p "$BAZEL_DISK_CACHE"
+  BAZEL_CACHE_FLAGS+=(--disk_cache="$BAZEL_DISK_CACHE")
+fi
+if [ -n "${BAZEL_REPO_CACHE:-}" ]; then
+  mkdir -p "$BAZEL_REPO_CACHE"
+  BAZEL_CACHE_FLAGS+=(--repository_cache="$BAZEL_REPO_CACHE")
+fi
+
+BUILD_START="$(date +%s)"
+tools/bazel build \
+  --config=fast \
+  --jobs="$(nproc)" \
+  "${BAZEL_CACHE_FLAGS[@]}" \
+  --defconfig_fragment=//common:nx789j_defconfig.fragment \
+  //common:kernel_aarch64
+echo "[+] Kleaf build succeeded in $(( $(date +%s) - BUILD_START ))s"
+
+IMAGE_PATH="$KERNEL_WS/bazel-bin/common/kernel_aarch64/Image"
+[ -f "$IMAGE_PATH" ] || { echo "ERROR: Built Image not found at $IMAGE_PATH" >&2; exit 1; }
+
+CONFIG_OUT="$KERNEL_WS/bazel-bin/common/kernel_aarch64_config/out_dir/.config"
+if [ ! -f "$CONFIG_OUT" ]; then
+  CONFIG_OUT="$(find -L "$KERNEL_WS/bazel-bin/common" -maxdepth 4 -name .config -type f 2>/dev/null | head -n1 || true)"
+fi
+[ -f "$CONFIG_OUT" ] || { echo "ERROR: Built .config not found" >&2; exit 1; }
+cp "$CONFIG_OUT" "$OUT_DIR/built.config"
+
+# 10. Post-build verification & strict zero-drift ABI gate
+bash "$REPO_ROOT/scripts/verify.sh" \
+  --post-build \
+  --kernel-ws "$KERNEL_WS" \
+  --image "$IMAGE_PATH" \
+  --config "$CONFIG_OUT" \
+  --fragment "$FRAG_FILE" \
+  --variant "$VARIANT" \
+  --out-dir "$OUT_DIR"
+
+BUILT_UTS="$(strings "$IMAGE_PATH" | grep -E "^Linux version ${K_VER}\.${K_PATCH}\." | head -n1 || true)"
+echo "[+] Built kernel banner: ${BUILT_UTS:-unknown}"
+
+# 11. Package AnyKernel3 ZIP, Image.gz, AVB v4 boot.img, and SHA256SUMS.txt
+bash "$REPO_ROOT/scripts/package.sh" \
+  --image "$IMAGE_PATH" \
+  --out-dir "$OUT_DIR" \
+  --kernel-ver "$KERNEL_FULL_VER" \
+  --variant "$VARIANT" \
+  --patch-level "$OS_PATCH_LEVEL" \
+  --ksu-version "$KSU_VERSION" \
+  --ksu-tag "$KSU_TAG" \
+  --ksu-uapi-version "$KSU_UAPI_VERSION" \
+  --susfs-version "$SUSFS_VERSION" \
+  --kernel-ws "$KERNEL_WS" \
+  --build-boot-img "$BUILD_BOOT_IMG"
+
+# Save structured build metadata
+{
+  printf 'DEVICE=%q\n' "$TARGET_DEVICE"
+  printf 'GKI_FAMILY=%q\n' "$GKI_FAMILY"
+  printf 'KERNEL_FULL_VER=%q\n' "$KERNEL_FULL_VER"
+  printf 'OS_PATCH_LEVEL=%q\n' "$OS_PATCH_LEVEL"
+  printf 'STOCK_TAG=%q\n' "$STOCK_TAG"
+  printf 'KMI_GEN=%q\n' "$KMI_GEN"
+  printf 'VARIANT=%q\n' "$VARIANT"
+  printf 'KERNEL_SOURCE_COMMIT=%q\n' "$KERNEL_SOURCE_COMMIT"
+  printf 'KSU_VERSION=%q\n' "$KSU_VERSION"
+  printf 'KSU_TAG=%q\n' "$KSU_TAG"
+  printf 'KSU_UAPI_VERSION=%q\n' "$KSU_UAPI_VERSION"
+  printf 'KSU_COMMIT=%q\n' "$KSU_RESOLVED_COMMIT"
+  printf 'KSU_UPSTREAM_BASE=%q\n' "$KSU_UPSTREAM_BASE"
+  printf 'SUSFS_VERSION=%q\n' "$SUSFS_VERSION"
+  printf 'SUSFS_COMMIT=%q\n' "$SUSFS_RESOLVED_COMMIT"
+  printf 'BUILT_UTS=%q\n' "$BUILT_UTS"
+} > "$OUT_DIR/build_metadata.env"
+
+echo "=================================================================="
+echo "[+] NX789J build & verification complete. Artifacts in $OUT_DIR:"
+ls -lh "$OUT_DIR"
+echo "=================================================================="

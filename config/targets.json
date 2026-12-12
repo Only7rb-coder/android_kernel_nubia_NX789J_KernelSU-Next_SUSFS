@@ -1,0 +1,82 @@
+{
+  "device": {
+    "name": "Nubia RedMagic 10 Pro",
+    "model": "NX789J",
+    "variants": ["NX789J", "NX789S"],
+    "codenames": ["sun", "aston"],
+    "soc": "Qualcomm Snapdragon 8 Elite (SM8750)",
+    "stock_kernels": {
+      "2025-07": {
+        "os": "RedMagicOS 11 (Android 16)",
+        "uname": "6.6.92-android15-8-g3637f4904cf5-ab13944661-4k",
+        "aosp_tag": "android15-6.6-2025-07_r10",
+        "aosp_commit": "3637f4904cf55eb3e7eccb9d747d754a4e199740"
+      },
+      "2024-11": {
+        "os": "RedMagicOS 10 (Android 15)",
+        "uname": "6.6.56-android15-8-g38447e018c92-ab12829524-4k",
+        "aosp_tag": "android15-6.6-2024-11_r7",
+        "aosp_commit": "38447e018c92f6ae182067a02a6954fa92b33a73"
+      }
+    },
+    "page_size": "4k",
+    "boot_header_version": 4,
+    "boot_partition_size": 100663296,
+    "init_boot_partition_size": 8388608,
+    "vendor_boot_partition_size": 100663296,
+    "dtbo_partition_size": 18874368,
+    "recovery_partition_size": 104857600,
+    "ab_slots": true
+  },
+  "version": "android15-6.6",
+  "build_system": "kleaf",
+  "default_target": "2025-07",
+  "targets": [
+    {
+      "date": "2025-07",
+      "sublevel": "92",
+      "aosp_tag": "android15-6.6-2025-07_r10",
+      "label": "stock-rmos11-baseline",
+      "notes": "Verified stock RedMagicOS 11 (Android 16) NX789J GKI baseline (6.6.92-android15-8)"
+    },
+    {
+      "date": "2024-11",
+      "sublevel": "56",
+      "aosp_tag": "android15-6.6-2024-11_r7",
+      "label": "stock-rmos10-baseline",
+      "notes": "Verified stock RedMagicOS 10 (Android 15) NX789J GKI baseline (6.6.56-android15-8)"
+    },
+    {
+      "date": "2025-10",
+      "sublevel": "102",
+      "label": "update"
+    },
+    {
+      "date": "2026-01",
+      "sublevel": "118",
+      "label": "update"
+    },
+    {
+      "date": "2026-04",
+      "sublevel": "127",
+      "label": "update"
+    },
+    {
+      "date": "2026-07",
+      "sublevel": "139",
+      "label": "update"
+    },
+    {
+      "date": "2026-10",
+      "sublevel": "143",
+      "label": "latest-quarterly",
+      "notes": "Latest quarterly Android 15 6.6 GKI release"
+    },
+    {
+      "date": "lts",
+      "sublevel": "X",
+      "label": "lts-tracking",
+      "notes": "Rolling Android 15 6.6 LTS branch"
+    }
+  ]
+}
