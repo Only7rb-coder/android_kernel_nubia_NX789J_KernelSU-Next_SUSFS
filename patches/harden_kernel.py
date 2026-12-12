@@ -141,8 +141,8 @@ def patch_ksun_supercall(ksun_dir: str) -> None:
 
         // so user can reset
         if (!strcmp(release_buf, "default") || !strcmp(version_buf, "default")) {
-            memcpy(release_buf, toolkit_orig_release, sizeof(toolkit_orig_release));
-            memcpy(version_buf, toolkit_orig_version, sizeof(toolkit_orig_version));
+            memcpy(release_buf, toolkit_orig_release, sizeof(release_buf));
+            memcpy(version_buf, toolkit_orig_version, sizeof(version_buf));
         }
 
         struct new_utsname *u = utsname();
@@ -159,8 +159,8 @@ def patch_ksun_supercall(ksun_dir: str) -> None:
         }
 
         if (!strcmp(release_buf, "default") || !strcmp(version_buf, "default")) {
-            memcpy(release_buf, toolkit_orig_release, sizeof(toolkit_orig_release));
-            memcpy(version_buf, toolkit_orig_version, sizeof(toolkit_orig_version));
+            memcpy(release_buf, toolkit_orig_release, sizeof(release_buf));
+            memcpy(version_buf, toolkit_orig_version, sizeof(version_buf));
         }
 
         strscpy(u->release, release_buf, sizeof(u->release));
