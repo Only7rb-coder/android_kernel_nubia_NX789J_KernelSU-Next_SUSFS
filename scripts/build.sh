@@ -338,7 +338,10 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   # asserts all 7 SUSFS guard sites on android15-6.6).
   python3 "$REPO_ROOT/patches/susfs_restore_context.py" \
     "$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON"
+  export SUSFS_FOLDER="$SUSFS_DIR"
   export SUSFS_PATCHES_FOLDER="$SUSFS_DIR/kernel_patches"
+  export ANDROID_VER="${GKI_FAMILY%%-*}"
+  export SUSFS_KERNEL_BRANCH="gki-${GKI_FAMILY}"
   bash "$BP_PATCHES_DIR/scripts/apply_susfs_kernel.sh" all
 
   # Stage C: Post-SUSFS compatibility, hardening, deferred cloaks, timing equalisation & kallsyms hiding
