@@ -17,6 +17,7 @@ KSU_VERSION=""
 KSU_TAG=""
 KSU_UAPI_VERSION="5"
 SUSFS_VERSION=""
+NOMOUNT_VERSION=""
 KERNEL_WS=""
 BUILD_BOOT_IMG="true"
 
@@ -31,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     --ksu-tag) KSU_TAG="$2"; shift 2 ;;
     --ksu-uapi-version) KSU_UAPI_VERSION="$2"; shift 2 ;;
     --susfs-version) SUSFS_VERSION="$2"; shift 2 ;;
+    --nomount-version) NOMOUNT_VERSION="$2"; shift 2 ;;
     --kernel-ws) KERNEL_WS="$2"; shift 2 ;;
     --build-boot-img) BUILD_BOOT_IMG="$2"; shift 2 ;;
     *) echo "ERROR: Unknown arg: $1" >&2; exit 2 ;;
@@ -46,7 +48,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 case "$VARIANT" in
-  ksun-susfs) TAG_SUFFIX="KSUN_SUSFS" ;;
+  ksun-susfs) TAG_SUFFIX="KSUN_SUSFS_NOMOUNT" ;;
   vanilla)    TAG_SUFFIX="Vanilla" ;;
   *)          TAG_SUFFIX="$VARIANT" ;;
 esac
@@ -66,6 +68,8 @@ cp "$IMAGE_PATH" "$WORK/ak3/Image"
   if [ "$VARIANT" = "ksun-susfs" ]; then
     echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Inline Hooks)"
     echo "SUSFS    : ${SUSFS_VERSION:-v2.4.0}"
+    echo "NoMount  : v${NOMOUNT_VERSION:-unknown} (Hookless Prism VFS)"
+    echo "Cloaks   : _hook (SELinux timing+policy) + _pathhide (maps/pagemap/mincore) + _ghost (VFS/proc/sock) + kallsyms"
   else
     echo "Root     : None (Vanilla GKI)"
   fi

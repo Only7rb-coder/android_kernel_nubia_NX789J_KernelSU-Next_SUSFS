@@ -30,6 +30,8 @@ SKIP_SYNC="false"
 KSU_COMMIT="9629ddc1f9575f8bf3e46608e6228ca161b0ded4"        # pershoot/KernelSU-Next dev-susfs (post-v3.4.2 + SUSFS v2.4.0)
 KSU_UAPI_VERSION="5"                                         # 5 = official KernelSU-Next Manager v3.4.2; 'upstream' = dev HEAD
 SUSFS_COMMIT="d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e"      # simonpunk/susfs4ksu gki-android15-6.6 (v2.4.0)
+NOMOUNT_COMMIT="1815a8cc434b1142020941fcdd78f0fcd9471036"    # Bouteillepleine/NoMount-Suite main (Prism hookless engine v1.36.14)
+BP_PATCHES_COMMIT="51bf2d986a7ebe20004ad06ef9570de8861da533" # Bouteillepleine/kernel_patches (_hook + _pathhide + _ghost + SUSFS reconciler)
 
 usage() {
   cat <<'EOF'
@@ -48,6 +50,8 @@ Options:
   --ksu-commit <sha|latest>       Pin KernelSU-Next (dev-susfs) commit (default: audited pin)
   --ksu-uapi-version <N|upstream> KernelSU-Next UAPI version (default: 5 for Manager v3.4.2)
   --susfs-commit <sha|latest>     Pin susfs4ksu (gki-android15-6.6) commit (default: audited pin)
+  --nomount-commit <sha|latest>   Pin NoMount-Suite commit (default: audited pin)
+  --bp-patches-commit <sha|latest> Pin Bouteillepleine/kernel_patches commit (default: audited pin)
   --skip-sync                     Reuse already-synced kernel workspace
   -h, --help                      Show this help
 EOF
@@ -67,6 +71,8 @@ while [[ $# -gt 0 ]]; do
     --ksu-commit) KSU_COMMIT="$2"; shift 2 ;;
     --ksu-uapi-version) KSU_UAPI_VERSION="$2"; shift 2 ;;
     --susfs-commit) SUSFS_COMMIT="$2"; shift 2 ;;
+    --nomount-commit) NOMOUNT_COMMIT="$2"; shift 2 ;;
+    --bp-patches-commit) BP_PATCHES_COMMIT="$2"; shift 2 ;;
     --skip-sync) SKIP_SYNC="true"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: Unknown option: $1" >&2; usage; exit 2 ;;
@@ -175,17 +181,20 @@ FRAG_FILE="$COMMON/nx789j_defconfig.fragment"
     --label nx789j-gki-base
 )
 
-# 6. Integrate KernelSU-Next + SUSFS v2.4.0 (android15-6.6)
+# 6. Integrate KernelSU-Next + NoMount (Prism VFS) + _hook/_pathhide/_ghost + SUSFS v2.4.0
 KSU_VERSION=""
 KSU_TAG=""
 KSU_RESOLVED_COMMIT=""
 KSU_UPSTREAM_BASE=""
 SUSFS_VERSION=""
 SUSFS_RESOLVED_COMMIT=""
+NOMOUNT_VERSION=""
+NOMOUNT_RESOLVED_COMMIT=""
+BP_PATCHES_RESOLVED_COMMIT=""
 
 if [ "$VARIANT" = "ksun-susfs" ]; then
   echo "=================================================================="
-  echo "[*] Integrating KernelSU-Next (dev-susfs) + SUSFS v2.4.0 (gki-android15-6.6)"
+  echo "[*] Integrating KernelSU-Next + NoMount (Prism VFS) + Cloaks (_hook/_pathhide/_ghost) + SUSFS v2.4.0"
   echo "=================================================================="
   cd "$KERNEL_WS"
 
@@ -246,7 +255,44 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   grep -q 'source "drivers/kernelsu/Kconfig"' "$COMMON/drivers/Kconfig" \
     || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$COMMON/drivers/Kconfig"
 
-  # Clone simonpunk/susfs4ksu gki-android15-6.6 + pershoot coexistence commits
+  # Clone pinned NoMount-Suite (hookless Prism VFS) and Bouteillepleine/kernel_patches (_hook/_pathhide/_ghost)
+  NOMOUNT_DIR="$WORK_DIR/NoMount-Suite"
+  BP_PATCHES_DIR="$WORK_DIR/bp_kernel_patches"
+  rm -rf "$NOMOUNT_DIR" "$BP_PATCHES_DIR"
+  retry git clone --depth=10 https://github.com/Bouteillepleine/NoMount-Suite.git "$NOMOUNT_DIR"
+  if [ -n "$NOMOUNT_COMMIT" ] && [ "$NOMOUNT_COMMIT" != "latest" ]; then
+    retry git -C "$NOMOUNT_DIR" fetch --depth=1 origin "$NOMOUNT_COMMIT"
+    git -C "$NOMOUNT_DIR" checkout --detach "$NOMOUNT_COMMIT"
+  fi
+  NOMOUNT_RESOLVED_COMMIT="$(git -C "$NOMOUNT_DIR" rev-parse HEAD)"
+  NOMOUNT_VERSION="$(grep -E '^#define NM_MODULE_VERSION' "$NOMOUNT_DIR/hookless/src/nomount.h" | awk '{print $3}' | tr -d '"')"
+  echo "[+] NoMount-Suite commit : ${NOMOUNT_RESOLVED_COMMIT:0:12} (engine v${NOMOUNT_VERSION})"
+
+  retry git clone --depth=10 https://github.com/Bouteillepleine/kernel_patches.git "$BP_PATCHES_DIR"
+  if [ -n "$BP_PATCHES_COMMIT" ] && [ "$BP_PATCHES_COMMIT" != "latest" ]; then
+    retry git -C "$BP_PATCHES_DIR" fetch --depth=1 origin "$BP_PATCHES_COMMIT"
+    git -C "$BP_PATCHES_DIR" checkout --detach "$BP_PATCHES_COMMIT"
+  fi
+  BP_PATCHES_RESOLVED_COMMIT="$(git -C "$BP_PATCHES_DIR" rev-parse HEAD)"
+  echo "[+] Cloaks patches commit: ${BP_PATCHES_RESOLVED_COMMIT:0:12} (_hook + _pathhide + _ghost)"
+
+  # Stage A: Apply NoMount hookless Prism VFS + _hook + _pathhide + _ghost BEFORE SUSFS
+  # (SUSFS_ON=true defers ghost_statfs_susfs.patch until after SUSFS patches fs/statfs.c)
+  export GITHUB_WORKSPACE="$KERNEL_WS"
+  export NOMOUNT_SUITE_FOLDER="$NOMOUNT_DIR"
+  export BOUTEILLE_KERNEL_PATCHES_FOLDER="$BP_PATCHES_DIR"
+  export COMMON_KERNEL_FOLDER="$COMMON"
+  export KSU_FOLDER="$KSUN_DIR"
+  export KERNEL_VER="${K_VER}.${K_PATCH}"
+  export SUSFS_ON="true"
+  export NOMOUNT_ON="true"
+  export HOOK_ON="true"
+  export PATHHIDE_ON="true"
+  export GHOST_ON="true"
+
+  bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" all
+
+  # Stage B: Clone simonpunk/susfs4ksu gki-android15-6.6 + pershoot coexistence commits
   SUSFS_DIR="$WORK_DIR/susfs4ksu"
   rm -rf "$SUSFS_DIR"
   retry git clone --depth=10 -b "gki-${GKI_FAMILY}" https://gitlab.com/simonpunk/susfs4ksu.git "$SUSFS_DIR"
@@ -265,12 +311,7 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$SUSFS_DIR/kernel_patches/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
   echo "[+] SUSFS commit : ${SUSFS_RESOLVED_COMMIT:0:12} (version ${SUSFS_VERSION})"
 
-  cp "$SUSFS_DIR/kernel_patches/fs/"* "$COMMON/fs/"
-  cp "$SUSFS_DIR/kernel_patches/include/linux/"* "$COMMON/include/linux/"
-  cp "$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON/"
-
   cd "$COMMON"
-  python3 "$REPO_ROOT/patches/susfs_guard_priority_helpers.py" fs/susfs.c
 
   # Sublevel-specific Android 15 6.6 SUSFS context adaptations
   if [ "$K_SUB" -le 30 ]; then
@@ -289,11 +330,38 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
     fi
   fi
 
-  python3 "$REPO_ROOT/patches/susfs_restore_context.py" "50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON"
-  patch -p1 < "50_add_susfs_in_gki-${GKI_FAMILY}.patch"
+  # Restore any sublevel-specific trace/hooks context lines in the SUSFS patch, then
+  # apply SUSFS via Bouteillepleine's reconciler (handles NoMount/cloak overlap and
+  # asserts all 7 SUSFS guard sites on android15-6.6).
+  python3 "$REPO_ROOT/patches/susfs_restore_context.py" \
+    "$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON"
+  export SUSFS_PATCHES_FOLDER="$SUSFS_DIR/kernel_patches"
+  bash "$BP_PATCHES_DIR/scripts/apply_susfs_kernel.sh" all
+
+  # Stage C: Post-SUSFS compatibility, hardening, deferred cloaks, timing equalisation & kallsyms hiding
+  python3 "$REPO_ROOT/patches/susfs_guard_priority_helpers.py" fs/susfs.c
   python3 "$REPO_ROOT/patches/susfs_fdinfo_fanotify_arity.py" "$COMMON"
   python3 "$REPO_ROOT/patches/fix_selinux_hide.py" "$KERNEL_WS"
   python3 "$REPO_ROOT/patches/harden_kernel.py" "$COMMON" "$KSUN_DIR"
+
+  # Reconcile deferred _hook seqno & _ghost statfs patches post-SUSFS
+  bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" seqno
+  if [ -f "$COMMON/.nomount_statfs_state" ] && [ "$(cat "$COMMON/.nomount_statfs_state")" = "deferred" ]; then
+    patch -p1 --fuzz=0 -d "$COMMON" < "$BP_PATCHES_DIR/common/_ghost/ghost_statfs_susfs.patch"
+    printf 'applied\n' > "$COMMON/.nomount_statfs_state"
+    echo "[+] Applied deferred _ghost/ghost_statfs_susfs.patch cleanly post-SUSFS"
+  fi
+
+  # Apply /proc/self/attr/current timing equalisation for pershoot KernelSU-Next + SUSFS 6.6
+  python3 "$REPO_ROOT/patches/equalise_setprocattr_pershoot.py" "$KSUN_DIR" "$COMMON"
+  printf 'decided\n' > "$COMMON/.nomount_setprocattr_state"
+
+  # Hide NoMount, _pathhide, _ghost, and _hook symbols from /proc/kallsyms
+  python3 "$REPO_ROOT/patches/hide_nomount_kallsyms.py" "$COMMON"
+
+  # Verify all 4 NoMount/cloak families landed with zero deferred states
+  bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" verify
+  rm -f "$COMMON/.nomount_seqno_state" "$COMMON/.nomount_setprocattr_state" "$COMMON/.nomount_statfs_state"
 
   if grep -q 'VMA_PAD_START(' fs/proc/task_mmu.c && ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' fs/proc/task_mmu.c; then
     sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' fs/proc/task_mmu.c
@@ -422,6 +490,7 @@ bash "$REPO_ROOT/scripts/package.sh" \
   --ksu-tag "$KSU_TAG" \
   --ksu-uapi-version "$KSU_UAPI_VERSION" \
   --susfs-version "$SUSFS_VERSION" \
+  --nomount-version "$NOMOUNT_VERSION" \
   --kernel-ws "$KERNEL_WS" \
   --build-boot-img "$BUILD_BOOT_IMG"
 
@@ -442,6 +511,9 @@ bash "$REPO_ROOT/scripts/package.sh" \
   printf 'KSU_UPSTREAM_BASE=%q\n' "$KSU_UPSTREAM_BASE"
   printf 'SUSFS_VERSION=%q\n' "$SUSFS_VERSION"
   printf 'SUSFS_COMMIT=%q\n' "$SUSFS_RESOLVED_COMMIT"
+  printf 'NOMOUNT_VERSION=%q\n' "$NOMOUNT_VERSION"
+  printf 'NOMOUNT_COMMIT=%q\n' "$NOMOUNT_RESOLVED_COMMIT"
+  printf 'BP_PATCHES_COMMIT=%q\n' "$BP_PATCHES_RESOLVED_COMMIT"
   printf 'BUILT_UTS=%q\n' "$BUILT_UTS"
 } > "$OUT_DIR/build_metadata.env"
 

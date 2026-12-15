@@ -27,3 +27,8 @@ This repository integrates or fetches source code and tooling from the following
 - **Upstream Reference:** https://github.com/WildKernels/GKI_KernelSU_SUSFS
 - **License:** GNU General Public License v2.0 / compatible open-source scripts
 - **Usage:** Deterministic Kconfig fragment utilities (`append_fragment.py`, `verify_fragment.py`) and SUSFS `android15-6.6` context/compatibility helpers in `patches/`.
+
+## 6. NoMount-Suite & Kernel Cloak Patches (`_hook`, `_pathhide`, `_ghost`)
+- **Upstream:** https://github.com/Bouteillepleine/NoMount-Suite and https://github.com/Bouteillepleine/kernel_patches
+- **License:** GNU General Public License v2.0 (GPL-2.0-only)
+- **Usage:** Cloned at pinned immutable commits during `scripts/build.sh` to integrate the hookless Prism VFS engine (`fs/nomount.{c,h}`), `_pathhide` (`fs/pathhide.{c,h}`), `_ghost` (`fs/proc/ghost.{c,h}`), `_hook` SELinux hardening patches, and SUSFS v2.4.0 coexistence reconciliation tooling.

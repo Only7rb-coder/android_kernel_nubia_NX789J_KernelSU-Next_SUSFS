@@ -2,6 +2,18 @@
 
 All notable changes to `android_kernel_nubia_NX789J_KernelSU-Next_SUSFS` are documented here.
 
+## [v0.2.0-alpha.1] - Experimental
+
+### Added
+- **NoMount Hookless Prism VFS (`CONFIG_NOMOUNT=y`):** Integrated `Bouteillepleine/NoMount-Suite` (`1815a8cc434b`, engine `v1.36.14`) with `vfs_map_meta_override`, `nm_inode_hidden_from_caller`, `FIONREAD`/`FIOQSIZE`, flock EOF, and open-gate redirection hooks.
+- **Zero-KMI-Drift Kernel Hiding Stack (`Bouteillepleine/kernel_patches` `51bf2d986a7e`):**
+  - `_pathhide` (`fs/pathhide.c`): Masks hidden library mappings from `maps`/`smaps`/`smaps_rollup`/`numa_maps`/`map_files`, `pagemap`, `mincore(2)`, and `VmSize`/`VmPeak`/`statm` accounting.
+  - `_ghost` (`fs/proc/ghost.c`): Existence cloak across VFS syscalls (`statx`, `statfs`, `access`, `open`, `O_PATH`, `ENOTDIR`, `linkat`/`renameat2`/`unlinkat`, `readlinkat`, `truncate`/`utimes`/`chmod`/`chown`, `xattr`), `mountinfo`/`mounts`/`mountstats`, UNIX sockets, `getpriority`/`setpriority`, and `TracerPid`.
+  - `_hook` + `patches/equalise_setprocattr_pershoot.py`: SELinux policy-edge masking, UID-gated AVC audit filtering, `selinuxfs` poison-input timing equalisation, and `/proc/self/attr/current` parse timing equalisation across both `pershoot/KernelSU-Next` and SUSFS `hooks.c`.
+  - `patches/hide_nomount_kallsyms.py`: Extended `/proc/kallsyms` build-time symbol hiding covering NoMount, `_pathhide`, `_ghost`, and `_hook` symbols.
+- Deterministic SUSFS v2.4.0 coexistence reconciliation (`apply_susfs_kernel.sh` + 7 guard-site assertions + deferred `ghost_statfs_susfs.patch` + full `apply_nomount_stack.sh verify`).
+- Updated artifact suffix to `KSUN_SUSFS_NOMOUNT` and added `--nomount-commit` / `--bp-patches-commit` build & CI overrides.
+
 ## [v0.1.0-alpha.1] - Unreleased / Experimental
 
 ### Added

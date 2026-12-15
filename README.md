@@ -1,4 +1,4 @@
-# Nubia RedMagic 10 Pro (`NX789J`) — Android 15/16 GKI 6.6 Kernel (KernelSU-Next + SUSFS)
+# Nubia RedMagic 10 Pro (`NX789J`) — Android 15/16 GKI 6.6 Kernel (KernelSU-Next + SUSFS + NoMount)
 
 Reproducible Pure AOSP **Android 15/16 GKI 2.0 (`android15-6.6`)** kernel builder, patchset, strict zero-drift KMI/ABI verification gate, AnyKernel3 flashable packager, and GitHub Actions CI/CD pipeline for the **Nubia RedMagic 10 Pro (`NX789J` / `NX789S`, Qualcomm Snapdragon 8 Elite `SM8750`, platform `sun`, board `aston`)**.
 
@@ -21,6 +21,8 @@ Reproducible Pure AOSP **Android 15/16 GKI 2.0 (`android15-6.6`)** kernel builde
 | **Alternate Baseline (`2024-11`)** | `6.6.56-android15-8-g38447e018c92-ab12829524-4k` (`android15-6.6-2024-11_r7`, RedMagicOS 10 / Android 15 stock) |
 | **KernelSU-Next** | `pershoot/KernelSU-Next` `dev-susfs` commit `9629ddc1f9575f8bf3e46608e6228ca161b0ded4` (upstream `KernelSU-Next/KernelSU-Next` `dev` post-`v3.4.2`, default UAPI `v5` for released Manager `v3.4.2`) |
 | **SUSFS** | `simonpunk/susfs4ksu` `gki-android15-6.6` commit `d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e` (`v2.4.0`) + `pershoot/susfs4ksu` coexistence commits `6387756d` & `161c058f` |
+| **NoMount (Prism VFS)** | `Bouteillepleine/NoMount-Suite` commit `1815a8cc434b1142020941fcdd78f0fcd9471036` (hookless engine `v1.36.14`, `CONFIG_NOMOUNT=y`) |
+| **Kernel Hiding Cloaks** | `Bouteillepleine/kernel_patches` commit `51bf2d986a7ebe20004ad06ef9570de8861da533` (`_hook` + `_pathhide` + `_ghost`, zero KMI/ABI drift) + `setprocattr` timing equalisation + extended `/proc/kallsyms` filtering |
 | **Boot Partition Layout** | A/B (`boot_a`/`boot_b`), Header v4, 96 MiB (`100663296` bytes), uncompressed ARM64 `Image`, no ramdisk |
 | **License** | GNU General Public License v2.0 (`LICENSE`) |
 
@@ -35,6 +37,12 @@ ZTE's published open-source package for `NX789S` on `opensource.ztedevices.com` 
 - **Exact Stock GKI Baselines:** Auto-pins `android15-6.6-2025-07_r10` (`6.6.92`) for RedMagicOS 11 and `android15-6.6-2024-11_r7` (`6.6.56`) for RedMagicOS 10, with optional newer quarterly (`2025-10` through `2026-10`) and `lts` targets in `config/targets.json`.
 - **KernelSU-Next (Built-in GKI 2.0):** Compiled directly into the kernel image (`CONFIG_KSU=y`) using inline hooks with deterministic `KSU_VERSION` pinning and configurable UAPI version (`5` by default for compatibility with released KernelSU-Next Manager `v3.4.2`, or `upstream` for `dev` managers).
 - **SUSFS `v2.4.0` (`gki-android15-6.6`):** Integrated from `simonpunk/susfs4ksu` with transparent Kconfig selection (`config/ksun_susfs.fragment`) and version-specific context adapters (`patches/`). See [`docs/SUSFS_NOTES.md`](docs/SUSFS_NOTES.md) for full technical scope and responsible-use boundaries.
+- **NoMount Hookless Prism VFS (`CONFIG_NOMOUNT=y`):** Mountless kernel VFS path redirection (`fs/nomount.c`) with `vfs_map_meta_override`, `nm_inode_hidden_from_caller`, `FIONREAD`/`FIOQSIZE`, flock EOF, and open-gate hooks. Pair with `00_NoMount-Module` from [`Bouteillepleine/NoMount-Suite`](https://github.com/Bouteillepleine/NoMount-Suite/releases).
+- **Zero-KMI-Drift Kernel Hiding Stack (`_hook` + `_pathhide` + `_ghost` + `kallsyms`):**
+  - `_pathhide` (`fs/pathhide.c`): Masks hidden library mappings from `maps`, `smaps`, `smaps_rollup`, `numa_maps`, `map_files`, `pagemap`, `mincore(2)`, and `VmSize`/`VmPeak`/`statm` accounting.
+  - `_ghost` (`fs/proc/ghost.c`): Existence cloak across `statx`, `statfs`, `access`, `open`, `O_PATH`, `ENOTDIR` lookup, `linkat`/`renameat2`/`unlinkat`, `readlinkat`, `truncate`/`utimes`/`chmod`/`chown`, all 4 `xattr` syscalls, `mountinfo`/`mounts`/`mountstats`, UNIX sockets, `getpriority`/`setpriority`, and `TracerPid`.
+  - `_hook` + `patches/equalise_setprocattr_pershoot.py`: Masks dirty SELinux policy edges, filters UID-gated AVC audits, and equalises `selinuxfs` poison-input and `/proc/self/attr/current` parse timing across both `pershoot/KernelSU-Next` and SUSFS `hooks.c`.
+  - `patches/hide_nomount_kallsyms.py`: Strips NoMount, `_pathhide`, `_ghost`, and `_hook` symbols from `/proc/kallsyms` at compile time without modifying KMI symbol exports.
 - **Memory-Safety & Concurrency Fixes (`patches/harden_kernel.py`):**
   - Fixes `fsnotify_mark` slab leak and `watch_one_dir()` error-path group cleanup in `fs/susfs.c`.
   - Fixes `uts_sem` locking race in `ksu_handle_toolkit_reboot()` and guards negative errno `fd` close in `ksu_install_fd_tw_func()` in KernelSU-Next `supercall.c`.
@@ -164,6 +172,7 @@ fastboot reboot
 - **Linux Kernel & AOSP GKI (`android15-6.6`):** Linux kernel contributors & Google Android Open Source Project (GPLv2)
 - **KernelSU-Next:** [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) & [pershoot](https://github.com/pershoot/KernelSU-Next) (GPLv2)
 - **SUSFS:** [simonpunk/susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) (GPLv2)
+- **NoMount & Kernel Cloak Stack:** [Bouteillepleine/NoMount-Suite](https://github.com/Bouteillepleine/NoMount-Suite) & [Bouteillepleine/kernel_patches](https://github.com/Bouteillepleine/kernel_patches) (GPLv2)
 - **GKI Compatibility Helpers & ABI Gate Design:** Inspired by [WildKernels/GKI_KernelSU_SUSFS](https://github.com/WildKernels/GKI_KernelSU_SUSFS) and `Only7rb-coder/android_kernel_nubia_NX809J_KernelSU-Next_SUSFS`
 - **AnyKernel3:** [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3) (GPLv3)
 

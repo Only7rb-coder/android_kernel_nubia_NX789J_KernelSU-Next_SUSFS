@@ -1,4 +1,4 @@
-name: Build NX789J GKI 6.6 Kernel (KernelSU-Next + SUSFS)
+name: Build NX789J GKI 6.6 Kernel (KernelSU-Next + SUSFS + NoMount)
 
 permissions:
   contents: read
@@ -47,6 +47,14 @@ on:
         default: ""
       susfs_commit:
         description: "SUSFS commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
+      nomount_commit:
+        description: "NoMount-Suite commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        type: string
+        default: ""
+      bp_patches_commit:
+        description: "Bouteillepleine/kernel_patches commit override (empty = audited pin; 'latest' = upstream HEAD)"
         type: string
         default: ""
       build_boot_img:
@@ -190,6 +198,8 @@ jobs:
           IN_KSU_UAPI: ${{ inputs.ksu_uapi_version }}
           IN_KSU_COMMIT: ${{ inputs.ksu_commit }}
           IN_SUSFS_COMMIT: ${{ inputs.susfs_commit }}
+          IN_NOMOUNT_COMMIT: ${{ inputs.nomount_commit }}
+          IN_BP_PATCHES_COMMIT: ${{ inputs.bp_patches_commit }}
           IN_BUILD_BOOT_IMG: ${{ github.event_name == 'workflow_dispatch' && !inputs.build_boot_img && 'false' || 'true' }}
         run: |
           set -euo pipefail
@@ -207,6 +217,8 @@ jobs:
           )
           [ -n "${IN_KSU_COMMIT:-}" ] && BUILD_ARGS+=(--ksu-commit "$IN_KSU_COMMIT")
           [ -n "${IN_SUSFS_COMMIT:-}" ] && BUILD_ARGS+=(--susfs-commit "$IN_SUSFS_COMMIT")
+          [ -n "${IN_NOMOUNT_COMMIT:-}" ] && BUILD_ARGS+=(--nomount-commit "$IN_NOMOUNT_COMMIT")
+          [ -n "${IN_BP_PATCHES_COMMIT:-}" ] && BUILD_ARGS+=(--bp-patches-commit "$IN_BP_PATCHES_COMMIT")
           ./scripts/build.sh "${BUILD_ARGS[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/build-${IN_VARIANT}.log"
 
       - name: Prune Oversized Bazel Disk Cache (> 4 GB)
@@ -328,7 +340,16 @@ jobs:
           - **AOSP Common Commit:** \`${KERNEL_SOURCE_COMMIT:-unknown}\`
           - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`)
           - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`)
+          - **NoMount (Hookless Prism VFS):** \`v${NOMOUNT_VERSION:-unknown}\` (\`Bouteillepleine/NoMount-Suite\` commit \`${NOMOUNT_COMMIT:-n/a}\`)
+          - **Kernel Hiding Stack:** \`_hook\` + \`_pathhide\` + \`_ghost\` (\`Bouteillepleine/kernel_patches\` commit \`${BP_PATCHES_COMMIT:-n/a}\`) + \`setprocattr\` timing equalisation + extended \`/proc/kallsyms\` symbol hiding
           - **ABI / KMI Gate:** Passed (0 CRC mismatches, 0 missing symbols against \`android/abi_gki_aarch64.stg\`)
+
+          ### Integrated Hiding & Mountless Architecture
+          - **NoMount Prism VFS (\`CONFIG_NOMOUNT=y\`):** Mountless kernel VFS path redirection (\`vfs_map_meta_override\`, \`nm_inode_hidden_from_caller\`, \`FIONREAD\`/\`FIOQSIZE\`, flock EOF, open gate) eliminating overlayfs/bind-mount artifacts. Pair with the \`00_NoMount-Module\` metamodule from [\`Bouteillepleine/NoMount-Suite\`](https://github.com/Bouteillepleine/NoMount-Suite/releases).
+          - **\`_pathhide\` (Zero-Kconfig built-in):** Strips hidden mappings from \`/proc/<pid>/maps\`, \`smaps\`, \`smaps_rollup\`, \`numa_maps\`, \`map_files\`, \`pagemap\`, \`mincore(2)\`, and \`VmSize\`/\`VmPeak\`/\`statm\` accounting.
+          - **\`_ghost\` (Zero-Kconfig built-in):** Existence cloak across \`statx\`, \`statfs\`, \`access\`, \`open\`, \`O_PATH\`, \`ENOTDIR\` path traversal, \`linkat\`/\`renameat2\`/\`unlinkat\`, \`readlinkat\`, \`truncate\`/\`utimes\`/\`chmod\`/\`chown\`, all \`xattr\` syscalls, \`mountinfo\`/\`mounts\`/\`mountstats\`, UNIX sockets, \`getpriority\`/\`setpriority\`, and \`TracerPid\`.
+          - **\`_hook\` + \`setprocattr\` Timing Equalisation:** Masks dirty SELinux policy edges in \`security_compute_av_user()\`, filters UID-gated AVC audits, equalises \`selinuxfs\` poison-input and \`/proc/self/attr/current\` parse timing across both KernelSU-Next and SUSFS \`hooks.c\`.
+          - **Extended \`/proc/kallsyms\` Filtering:** Strips NoMount, \`_pathhide\`, \`_ghost\`, and \`_hook\` symbols alongside KernelSU-Next and SUSFS symbols at build time.
 
           ### Flashing & Recovery
           1. Back up your stock \`boot\` partition first.

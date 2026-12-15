@@ -1,4 +1,5 @@
-# KernelSU-Next (Built-in GKI 2.0 / Inline Hooks) + SUSFS v2.4.0 for NX789J (android15-6.6)
+# KernelSU-Next (Built-in GKI 2.0 / Inline Hooks) + SUSFS v2.4.0 + NoMount (Hookless Prism VFS) for NX789J (android15-6.6)
+# Note: _pathhide, _ghost, and _hook compile unconditionally via obj-y (no extra Kconfig symbols by design).
 CONFIG_KSU=y
 CONFIG_KSU_SUSFS=y
 CONFIG_KSU_SUSFS_SUS_PATH=y
@@ -11,3 +12,4 @@ CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y # nocheck
+CONFIG_NOMOUNT=y

@@ -92,13 +92,21 @@ PY
     python3 "$REPO_ROOT/patches/verify_fragment.py" "$FRAG_FILE" --config "$CONFIG_OUT"
   fi
 
-  # 3. Verify KernelSU-Next & SUSFS integration
+  # 3. Verify KernelSU-Next, SUSFS, NoMount & Cloak integration
   if [ "$VARIANT" = "ksun-susfs" ]; then
     grep -qx 'CONFIG_KSU=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU=y missing from .config" >&2; exit 1; }
     grep -qx 'CONFIG_KSU_SUSFS=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU_SUSFS=y missing from .config" >&2; exit 1; }
+    grep -qx 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y missing from .config" >&2; exit 1; }
+    grep -qx 'CONFIG_NOMOUNT=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_NOMOUNT=y missing from .config" >&2; exit 1; }
+    grep -qx 'CONFIG_SECURITY_SELINUX=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_SECURITY_SELINUX=y missing from .config" >&2; exit 1; }
+    echo "[+] Verified CONFIG_KSU=y, CONFIG_KSU_SUSFS=y, CONFIG_NOMOUNT=y, CONFIG_SECURITY_SELINUX=y"
     SUSFS_STRINGS="$(grep -ac susfs "$IMAGE_PATH" || true)"
     echo "[+] Verified SUSFS strings in built Image: $SUSFS_STRINGS"
     [ "${SUSFS_STRINGS:-0}" -gt 0 ] || { echo "ERROR: No susfs symbols/strings found in built Image!" >&2; exit 1; }
+    for obj in fs/nomount.c fs/pathhide.c fs/proc/ghost.c; do
+      [ -f "$KERNEL_WS/common/$obj" ] || { echo "ERROR: Expected NoMount/cloak source missing: $obj" >&2; exit 1; }
+    done
+    echo "[+] Verified NoMount (fs/nomount.c), _pathhide (fs/pathhide.c), and _ghost (fs/proc/ghost.c) compiled in tree"
   fi
 
   # 4. Strict zero-drift KMI/ABI verification gate

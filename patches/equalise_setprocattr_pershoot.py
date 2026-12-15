@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Equalise /proc/self/attr/current timing for pershoot/KernelSU-Next + SUSFS v2.4.0 (6.6).
+
+Upstream Bouteillepleine/kernel_patches' equalise_setprocattr_timing_live.patch
+targets upstream KernelSU's security_context_to_sid_with_policy() call in
+selinux_hide.c, whereas pershoot/KernelSU-Next (dev-susfs) names the internal
+8-argument helper __security_context_to_sid_with_policy().
+
+Additionally, SUSFS v2.4.0 on android15-6.6 adds a kernel-side twin
+susfs_selinux_setprocattr() in security/selinux/hooks.c whose cheap `else` arm
+(empty / newline-prefixed payload) benefits from the same probe loop that
+equalise_setprocattr_timing_susfs.patch applies to 6.12's
+susfs_selinux_lsm_setattr().
+
+Idempotent. Usage: equalise_setprocattr_pershoot.py <ksu_dir> <common_dir>
+"""
+
+import os
+import sys
+
+
+def patch_ksu_selinux_hide(ksu_dir: str) -> None:
+    target = os.path.join(ksu_dir, "kernel", "feature", "selinux_hide.c")
+    if not os.path.isfile(target):
+        print(f"[*] {target} not found; skipping KSU setprocattr timing equalisation")
+        return
+
+    src = open(target, "r", encoding="utf-8").read()
+    if "ksu_probe_ctx" in src:
+        print(f"[*] {target} already has ksu_probe_ctx timing equalisation")
+        return
+
+    old_block = """        error = security_context_to_sid_live(value, size, &sid);
+        if (error == -EAGAIN) {
+            // stale type mark, use the dual parse
+            error2 = __security_context_to_sid_with_policy(backup_sepolicy, value, size, &tmp_sid, SECSID_NULL,
+                                                         GFP_KERNEL, &sid, &error);
+            if (error2 || error)
+                return error2 ?: error;
+        } else if (error) {
+            return error;
+        }
+    }
+
+    new = prepare_creds();"""
+
+    new_block = """        error = security_context_to_sid_live(value, size, &sid);
+        if (error == -EAGAIN) {
+            // stale type mark, use the dual parse
+            error2 = __security_context_to_sid_with_policy(backup_sepolicy, value, size, &tmp_sid, SECSID_NULL,
+                                                         GFP_KERNEL, &sid, &error);
+            if (error2 || error) {
+                static const char ksu_probe_ctx[] = "u:r:ksu:s0:c0,c1";
+                u32 probe_sid = 0, probe_tmp_sid = 0;
+                int probe_rc = 0, probe_i, probe_colons = 0;
+                size_t probe_n;
+
+                for (probe_n = 0; probe_n < size; probe_n++)
+                    if (str[probe_n] == ':')
+                        probe_colons++;
+                if (probe_colons < 3 || !((str[0] >= 'a' && str[0] <= 'z') ||
+                                          (str[0] >= 'A' && str[0] <= 'Z') ||
+                                          (str[0] >= '0' && str[0] <= '9')))
+                    for (probe_i = 0; probe_i < 2; probe_i++)
+                        __security_context_to_sid_with_policy(backup_sepolicy, ksu_probe_ctx,
+                                                              sizeof(ksu_probe_ctx) - 1, &probe_tmp_sid, SECSID_NULL,
+                                                              GFP_KERNEL, &probe_sid, &probe_rc);
+                new = prepare_creds();
+                if (new)
+                    abort_creds(new);
+                return error2 ?: error;
+            }
+        } else if (error) {
+            return error;
+        }
+    } else {
+        static const char ksu_probe_ctx[] = "u:r:ksu:s0:c0,c1";
+        u32 probe_sid = 0, probe_tmp_sid = 0;
+        int probe_rc = 0, probe_i;
+
+        for (probe_i = 0; probe_i < 2; probe_i++)
+            __security_context_to_sid_with_policy(backup_sepolicy, ksu_probe_ctx, sizeof(ksu_probe_ctx) - 1,
+                                                  &probe_tmp_sid, SECSID_NULL, GFP_KERNEL, &probe_sid, &probe_rc);
+    }
+
+    new = prepare_creds();"""
+
+    if old_block not in src:
+        raise SystemExit(
+            f"ERROR: Expected my_setprocattr() dual-parse block not found in {target}"
+        )
+
+    src = src.replace(old_block, new_block, 1)
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write(src)
+    print(f"[+] Applied setprocattr timing equalisation to {target}")
+
+
+def patch_susfs_hooks_setprocattr(common_dir: str) -> None:
+    target = os.path.join(common_dir, "security", "selinux", "hooks.c")
+    if not os.path.isfile(target):
+        raise SystemExit(f"ERROR: {target} not found")
+
+    src = open(target, "r", encoding="utf-8").read()
+    if "susfs_selinux_setprocattr" not in src:
+        print(f"[*] susfs_selinux_setprocattr() not present in {target}; skipping")
+        return
+
+    fn_start = src.find("static int susfs_selinux_setprocattr(")
+    if fn_start == -1:
+        print(f"[*] susfs_selinux_setprocattr() definition not found in {target}; skipping")
+        return
+
+    fn_end = src.find("\n}\n", fn_start)
+    if fn_end == -1:
+        raise SystemExit(f"ERROR: Could not locate end of susfs_selinux_setprocattr() in {target}")
+
+    fn_body = src[fn_start:fn_end]
+    if "ksu_probe_ctx" in fn_body:
+        print(f"[*] susfs_selinux_setprocattr() in {target} already has timing probe")
+        return
+
+    old_tail = """\t\tif (error)
+\t\t\treturn error;
+\t}
+
+\tnew = prepare_creds();"""
+
+    new_tail = """\t\tif (error)
+\t\t\treturn error;
+\t} else {
+\t\tstatic const char ksu_probe_ctx[] = "u:r:ksu:s0:c0,c1";
+\t\tu32 probe_sid;
+\t\tint probe_i;
+
+\t\tfor (probe_i = 0; probe_i < 2; probe_i++)
+\t\t\tsusfs_security_context_to_sid(ksu_probe_ctx,
+\t\t\t\t\t\tsizeof(ksu_probe_ctx) - 1,
+\t\t\t\t\t\t&probe_sid, GFP_KERNEL);
+\t}
+
+\tnew = prepare_creds();"""
+
+    if old_tail not in fn_body:
+        raise SystemExit(
+            f"ERROR: Expected parse tail not found inside susfs_selinux_setprocattr() in {target}"
+        )
+
+    patched_body = fn_body.replace(old_tail, new_tail, 1)
+    src = src[:fn_start] + patched_body + src[fn_end:]
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write(src)
+    print(f"[+] Applied setprocattr timing equalisation to susfs_selinux_setprocattr() in {target}")
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        sys.exit("usage: equalise_setprocattr_pershoot.py <ksu_dir> <common_dir>")
+    patch_ksu_selinux_hide(sys.argv[1])
+    patch_susfs_hooks_setprocattr(sys.argv[2])
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
