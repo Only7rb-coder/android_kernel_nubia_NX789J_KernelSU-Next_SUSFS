@@ -126,8 +126,12 @@ def patch_susfs_hooks_setprocattr(common_dir: str) -> None:
 
 \tnew = prepare_creds();"""
 
-    new_tail = """\t\tif (error)
+    new_tail = """\t\tif (error) {
+\t\t\tnew = prepare_creds();
+\t\t\tif (new)
+\t\t\t\tabort_creds(new);
 \t\t\treturn error;
+\t\t}
 \t} else {
 \t\tstatic const char ksu_probe_ctx[] = "u:r:ksu:s0:c0,c1";
 \t\tu32 probe_sid;
@@ -153,11 +157,75 @@ def patch_susfs_hooks_setprocattr(common_dir: str) -> None:
     print(f"[+] Applied setprocattr timing equalisation to susfs_selinux_setprocattr() in {target}")
 
 
+def patch_selinux_inode_setxattr_poison(common_dir: str) -> None:
+    """Replace early -EINVAL in selinux_inode_setxattr() with poison-input parsing
+    so hidden contexts pay the exact same security_context_to_sid() cost as unknown types."""
+    target = os.path.join(common_dir, "security", "selinux", "hooks.c")
+    if not os.path.isfile(target):
+        return
+    src = open(target, "r", encoding="utf-8").read()
+    if "NX789J_AUDIT_SETXATTR_POISON" in src:
+        print(f"[*] selinux_inode_setxattr() poison-input already applied in {target}")
+        return
+
+    old_block = """\tif (__kuid_val(current_uid()) >= 2000 && size && value) {
+\t\tsize_t hidden_len = strnlen(value, size);
+
+\t\tif (strnstr(value, ":ksu:", hidden_len) ||
+\t\t    strnstr(value, ":ksu_file:", hidden_len) ||
+\t\t    strnstr(value, ":lsposed_file:", hidden_len) ||
+\t\t    strnstr(value, ":zygisk_file:", hidden_len))
+\t\t\treturn -EINVAL;
+\t}
+
+\trc = security_context_to_sid(value, size, &newsid,
+\t\t\t\t     GFP_KERNEL);"""
+
+    new_block = """\t/* NX789J_AUDIT_SETXATTR_POISON */
+\tif (__kuid_val(current_uid()) >= 2000 && size && value) {
+\t\tsize_t hidden_len = strnlen(value, size);
+\t\tconst char *hit;
+
+\t\thit = strnstr(value, ":ksu:", hidden_len);
+\t\tif (!hit)
+\t\t\thit = strnstr(value, ":ksu_file:", hidden_len);
+\t\tif (!hit)
+\t\t\thit = strnstr(value, ":lsposed_file:", hidden_len);
+\t\tif (!hit)
+\t\t\thit = strnstr(value, ":zygisk_file:", hidden_len);
+\t\tif (hit) {
+\t\t\tchar *poisoned = kmemdup(value, size, GFP_KERNEL);
+
+\t\t\tif (poisoned) {
+\t\t\t\tsize_t off = (size_t)(hit - (const char *)value);
+
+\t\t\t\tif (off + 1 < size)
+\t\t\t\t\tpoisoned[off + 1] = 'z';
+\t\t\t\trc = security_context_to_sid(poisoned, size, &newsid, GFP_KERNEL);
+\t\t\t\tkfree(poisoned);
+\t\t\t}
+\t\t\treturn -EINVAL;
+\t\t}
+\t}
+
+\trc = security_context_to_sid(value, size, &newsid,
+\t\t\t\t     GFP_KERNEL);"""
+
+    if old_block not in src:
+        print(f"[!] Expected selinux_inode_setxattr() early-return block not found in {target}; skipping")
+        return
+    src = src.replace(old_block, new_block, 1)
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write(src)
+    print(f"[+] Replaced early -EINVAL with poison-input parsing in selinux_inode_setxattr() ({target})")
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         sys.exit("usage: equalise_setprocattr_pershoot.py <ksu_dir> <common_dir>")
     patch_ksu_selinux_hide(sys.argv[1])
     patch_susfs_hooks_setprocattr(sys.argv[2])
+    patch_selinux_inode_setxattr_poison(sys.argv[2])
     return 0
 
 

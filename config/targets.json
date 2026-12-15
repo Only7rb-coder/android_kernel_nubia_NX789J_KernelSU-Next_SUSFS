@@ -36,6 +36,7 @@
       "date": "2025-07",
       "sublevel": "92",
       "aosp_tag": "android15-6.6-2025-07_r10",
+      "os_version": "16",
       "label": "stock-rmos11-baseline",
       "notes": "Verified stock RedMagicOS 11 (Android 16) NX789J GKI baseline (6.6.92-android15-8)"
     },
@@ -43,38 +44,45 @@
       "date": "2024-11",
       "sublevel": "56",
       "aosp_tag": "android15-6.6-2024-11_r7",
+      "os_version": "15",
       "label": "stock-rmos10-baseline",
       "notes": "Verified stock RedMagicOS 10 (Android 15) NX789J GKI baseline (6.6.56-android15-8)"
     },
     {
       "date": "2025-10",
       "sublevel": "102",
+      "os_version": "16",
       "label": "update"
     },
     {
       "date": "2026-01",
       "sublevel": "118",
+      "os_version": "16",
       "label": "update"
     },
     {
       "date": "2026-04",
       "sublevel": "127",
+      "os_version": "16",
       "label": "update"
     },
     {
       "date": "2026-07",
       "sublevel": "139",
+      "os_version": "16",
       "label": "update"
     },
     {
       "date": "2026-10",
       "sublevel": "143",
+      "os_version": "16",
       "label": "latest-quarterly",
       "notes": "Latest quarterly Android 15 6.6 GKI release"
     },
     {
       "date": "lts",
       "sublevel": "X",
+      "os_version": "16",
       "label": "lts-tracking",
       "notes": "Rolling Android 15 6.6 LTS branch"
     }

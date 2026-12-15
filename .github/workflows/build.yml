@@ -335,13 +335,16 @@ jobs:
           > This release passed compilation and the strict zero-drift GKI KMI/ABI gate in CI, but has **not** yet been boot-tested on physical NX789J hardware. Back up your stock \`boot_a\` and \`boot_b\` partitions before flashing.
 
           ### Build Provenance
-          - **Kernel Version:** \`${KERNEL_FULL_VER:-unknown}\` (\`android15-6.6-${OS_PATCH_LEVEL:-2025-07}\`, tag \`${STOCK_TAG:-n/a}\`, KMI gen \`${KMI_GEN:-8}\`)
+          - **Kernel Version:** \`${KERNEL_FULL_VER:-unknown}\` (\`android15-6.6-${OS_PATCH_LEVEL:-2025-07}\`, tag \`${STOCK_TAG:-n/a}\`, KMI gen \`${KMI_GEN:-8}\`, AVB OS \`Android ${OS_VERSION:-16}\`)
+          - **Compiler / LTO:** Android Clang 18 + **Clang ThinLTO (\`CONFIG_LTO_CLANG_THIN=y\`)** + CFI + SCS + PAC + MTE + KASAN HW-Tags + KFENCE + UBSAN Trap
+          - **Security Backports:** \`${APPLIED_CVE_COUNT:-0}\` additional 2025/2026 6.6 CVE patches applied (Binder UAFs, AF_UNIX MSG_OOB UAF, memfd W^X, eventpoll/futex/TCP/exFAT UAFs)
           - **Kernel Banner:** \`${BUILT_UTS:-stock KMI}\`
           - **AOSP Common Commit:** \`${KERNEL_SOURCE_COMMIT:-unknown}\`
-          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`)
-          - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`)
-          - **NoMount (Hookless Prism VFS):** \`v${NOMOUNT_VERSION:-unknown}\` (\`Bouteillepleine/NoMount-Suite\` commit \`${NOMOUNT_COMMIT:-n/a}\`)
-          - **Kernel Hiding Stack:** \`_hook\` + \`_pathhide\` + \`_ghost\` (\`Bouteillepleine/kernel_patches\` commit \`${BP_PATCHES_COMMIT:-n/a}\`) + \`setprocattr\` timing equalisation + extended \`/proc/kallsyms\` symbol hiding
+          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`, Android seccomp filters preserved)
+          - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`, release logging silenced, hardened fsnotify/uts/bootconfig/.bss)
+          - **NoMount (Hookless Prism VFS):** \`v${NOMOUNT_VERSION:-unknown}\` (exact pinned \`Bouteillepleine/NoMount-Suite\` commit \`${NOMOUNT_COMMIT:-n/a}\`, release printk & Netlink proto 29 cloaked)
+          - **Kernel Hiding Stack:** RCU-hardened \`_pathhide\` & \`_ghost\` + \`_hook\` (SUSFS dirty-edge parity + poison-input \`setxattr\`) (\`Bouteillepleine/kernel_patches\` commit \`${BP_PATCHES_COMMIT:-n/a}\`) + \`setprocattr\` timing equalisation + extended \`/proc/kallsyms\` hiding
+          - **Networking:** Default TCP congestion control **BBR** (\`CONFIG_DEFAULT_TCP_CONG="bbr"\`) + FQ
           - **ABI / KMI Gate:** Passed (0 CRC mismatches, 0 missing symbols against \`android/abi_gki_aarch64.stg\`)
 
           ### Integrated Hiding & Mountless Architecture

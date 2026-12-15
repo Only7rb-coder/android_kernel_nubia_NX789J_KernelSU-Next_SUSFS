@@ -13,6 +13,7 @@ OUT_DIR=""
 KERNEL_FULL_VER=""
 VARIANT="ksun-susfs"
 OS_PATCH_LEVEL="2025-07"
+OS_VERSION=""
 KSU_VERSION=""
 KSU_TAG=""
 KSU_UAPI_VERSION="5"
@@ -28,6 +29,7 @@ while [[ $# -gt 0 ]]; do
     --kernel-ver) KERNEL_FULL_VER="$2"; shift 2 ;;
     --variant) VARIANT="$2"; shift 2 ;;
     --patch-level) OS_PATCH_LEVEL="$2"; shift 2 ;;
+    --os-version) OS_VERSION="$2"; shift 2 ;;
     --ksu-version) KSU_VERSION="$2"; shift 2 ;;
     --ksu-tag) KSU_TAG="$2"; shift 2 ;;
     --ksu-uapi-version) KSU_UAPI_VERSION="$2"; shift 2 ;;
@@ -83,12 +85,16 @@ cp "$IMAGE_PATH" "$WORK/ak3/Image"
 chmod 0755 "$WORK/ak3/anykernel.sh" "$WORK/ak3/META-INF/com/google/android/update-binary"
 chmod 0755 "$WORK/ak3/tools/"*
 
-# Guard against 32-bit ARM binaries (SM8750 / Snapdragon 8 Elite is 64-bit-only)
-if file "$WORK/ak3/tools/"* | grep -qi "32-bit"; then
-  echo "ERROR: 32-bit ELF detected in anykernel3/tools/ (SM8750 has no AArch32 EL0)!" >&2
-  file "$WORK/ak3/tools/"* >&2
-  exit 1
-fi
+# Guard against non-ARM64 ELF binaries (SM8750 / Snapdragon 8 Elite is 64-bit-only AArch64)
+for tool_bin in "$WORK/ak3/tools/"*; do
+  [ -f "$tool_bin" ] || continue
+  if file "$tool_bin" | grep -q "ELF"; then
+    if ! file "$tool_bin" | grep -q "ARM aarch64"; then
+      echo "ERROR: Non-ARM64 ELF detected in anykernel3/tools/: $(file "$tool_bin")" >&2
+      exit 1
+    fi
+  fi
+done
 
 echo "[*] Creating AnyKernel3 zip: $ZIP_NAME"
 (
@@ -118,6 +124,9 @@ if [ "$BUILD_BOOT_IMG" = "true" ]; then
 
   if [ -n "$AVBTOOL" ]; then
     echo "[*] Applying AVB hash footer (96 MiB, ALGORITHM NONE) using $AVBTOOL"
+    if [ -z "$OS_VERSION" ]; then
+      if [ "$OS_PATCH_LEVEL" = "2024-11" ]; then OS_VERSION="15"; else OS_VERSION="16"; fi
+    fi
     AVB_RUNNER=("$AVBTOOL")
     [[ "$AVBTOOL" == *.py ]] && AVB_RUNNER=(python3 "$AVBTOOL")
     "${AVB_RUNNER[@]}" add_hash_footer \
@@ -125,7 +134,7 @@ if [ "$BUILD_BOOT_IMG" = "true" ]; then
       --partition_name boot \
       --partition_size 100663296 \
       --algorithm NONE \
-      --prop "com.android.build.boot.os_version:15" \
+      --prop "com.android.build.boot.os_version:${OS_VERSION}" \
       --prop "com.android.build.boot.security_patch:${PATCH_YM}-05"
     echo "[+] AVB hash footer applied to $BOOT_IMG_NAME"
   else

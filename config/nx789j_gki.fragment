@@ -15,3 +15,7 @@ CONFIG_KALLSYMS_ALL=y
 # Security defaults (zero KMI struct layout impact)
 CONFIG_SECURITY_DMESG_RESTRICT=y
 CONFIG_BPF_UNPRIV_DEFAULT_OFF=y
+
+# Network performance (BBR + FQ are already built-in; zero KMI impact)
+CONFIG_DEFAULT_BBR=y
+CONFIG_DEFAULT_TCP_CONG="bbr"

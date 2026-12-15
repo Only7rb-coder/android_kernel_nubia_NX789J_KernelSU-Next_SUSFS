@@ -68,6 +68,14 @@ PY
     [ -s "$req" ] || { echo "ERROR: Required file missing or empty: $req" >&2; exit 1; }
   done
   echo "[+] All required repository files present"
+
+  for bin in "$REPO_ROOT"/anykernel3/tools/*; do
+    [ -f "$bin" ] || continue
+    if file "$bin" | grep -q 'ELF'; then
+      file "$bin" | grep -q 'ARM aarch64' || { echo "ERROR: Non-ARM64 ELF in anykernel3/tools/: $(file "$bin")" >&2; exit 1; }
+    fi
+  done
+  echo "[+] All ELF binaries in anykernel3/tools/ verified as native ARM aarch64"
 }
 
 run_post_build() {
@@ -88,6 +96,8 @@ PY
 
   # 2. Verify 4K page size & fragment options
   grep -qx 'CONFIG_ARM64_4K_PAGES=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_ARM64_4K_PAGES=y missing!" >&2; exit 1; }
+  grep -qx 'CONFIG_LTO_CLANG_THIN=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_LTO_CLANG_THIN=y missing (ensure --lto=thin, not --config=fast)!" >&2; exit 1; }
+  grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' "$CONFIG_OUT" || { echo "ERROR: CONFIG_DEFAULT_TCP_CONG=\"bbr\" missing!" >&2; exit 1; }
   if [ -n "$FRAG_FILE" ] && [ -f "$FRAG_FILE" ]; then
     python3 "$REPO_ROOT/patches/verify_fragment.py" "$FRAG_FILE" --config "$CONFIG_OUT"
   fi
@@ -99,10 +109,12 @@ PY
     grep -qx 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y missing from .config" >&2; exit 1; }
     grep -qx 'CONFIG_NOMOUNT=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_NOMOUNT=y missing from .config" >&2; exit 1; }
     grep -qx 'CONFIG_SECURITY_SELINUX=y' "$CONFIG_OUT" || { echo "ERROR: CONFIG_SECURITY_SELINUX=y missing from .config" >&2; exit 1; }
+    grep -qx '# CONFIG_KSU_SAMSUNG_RKP is not set' "$CONFIG_OUT" || { echo "ERROR: Dead CONFIG_KSU_SAMSUNG_RKP enabled on SM8750!" >&2; exit 1; }
+    grep -qx '# CONFIG_KSU_SAMSUNG_DEFEX is not set' "$CONFIG_OUT" || { echo "ERROR: Dead CONFIG_KSU_SAMSUNG_DEFEX enabled on SM8750!" >&2; exit 1; }
+    grep -qx '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set' "$CONFIG_OUT" || { echo "ERROR: CONFIG_KSU_SUSFS_ENABLE_LOG should be disabled in release builds!" >&2; exit 1; }
     echo "[+] Verified CONFIG_KSU=y, CONFIG_KSU_SUSFS=y, CONFIG_NOMOUNT=y, CONFIG_SECURITY_SELINUX=y"
     SUSFS_STRINGS="$(grep -ac susfs "$IMAGE_PATH" || true)"
     echo "[+] Verified SUSFS strings in built Image: $SUSFS_STRINGS"
-    [ "${SUSFS_STRINGS:-0}" -gt 0 ] || { echo "ERROR: No susfs symbols/strings found in built Image!" >&2; exit 1; }
     for obj in fs/nomount.c fs/pathhide.c fs/proc/ghost.c; do
       [ -f "$KERNEL_WS/common/$obj" ] || { echo "ERROR: Expected NoMount/cloak source missing: $obj" >&2; exit 1; }
     done

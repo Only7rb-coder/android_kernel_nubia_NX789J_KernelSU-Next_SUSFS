@@ -191,6 +191,57 @@ SUSFS_RESOLVED_COMMIT=""
 NOMOUNT_VERSION=""
 NOMOUNT_RESOLVED_COMMIT=""
 BP_PATCHES_RESOLVED_COMMIT=""
+APPLIED_CVE_COUNT="0"
+
+# Derive AVB boot OS version from config/targets.json (16 for 2025-07+ RMOS 11, 15 for 2024-11 RMOS 10)
+OS_VERSION="$(python3 - "$REPO_ROOT/config/targets.json" "$OS_PATCH_LEVEL" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+date = sys.argv[2]
+for t in cfg.get("targets", []):
+    if t.get("date") == date and t.get("os_version"):
+        print(t["os_version"])
+        raise SystemExit(0)
+print("15" if date == "2024-11" else "16")
+PY
+)"
+echo "[*] Target AVB boot OS version: Android ${OS_VERSION}"
+
+# Apply 6.6 CVE security backports (KMI-safe implementation-only patches)
+BP_PATCHES_DIR="$WORK_DIR/bp_kernel_patches"
+rm -rf "$BP_PATCHES_DIR"
+retry git clone --depth=10 https://github.com/Bouteillepleine/kernel_patches.git "$BP_PATCHES_DIR"
+if [ -n "$BP_PATCHES_COMMIT" ] && [ "$BP_PATCHES_COMMIT" != "latest" ]; then
+  retry git -C "$BP_PATCHES_DIR" fetch --depth=1 origin "$BP_PATCHES_COMMIT"
+  git -C "$BP_PATCHES_DIR" checkout --detach "$BP_PATCHES_COMMIT"
+fi
+BP_PATCHES_RESOLVED_COMMIT="$(git -C "$BP_PATCHES_DIR" rev-parse HEAD)"
+echo "[+] Cloaks/CVE patches commit: ${BP_PATCHES_RESOLVED_COMMIT:0:12}"
+
+if [ -d "$BP_PATCHES_DIR/common/cve/6.6" ]; then
+  echo "[*] Applying 6.6 CVE security backports to $COMMON..."
+  CVE_APPLIED=0
+  CVE_PRESENT=0
+  for cve_patch in "$BP_PATCHES_DIR"/common/cve/6.6/*.patch; do
+    [ -f "$cve_patch" ] || continue
+    # Prefer v2 supersede patch for CVE-2026-74662
+    if [ "$(basename "$cve_patch")" = "0913-CVE-2026-74662.patch" ] && \
+       [ -f "$BP_PATCHES_DIR/common/cve/6.6/0913-CVE-2026-74662.v2.patch" ]; then
+      continue
+    fi
+    if git -C "$COMMON" apply --check "$cve_patch" 2>/dev/null; then
+      git -C "$COMMON" apply "$cve_patch"
+      CVE_APPLIED=$((CVE_APPLIED + 1))
+      echo "  [+] Applied $(basename "$cve_patch")"
+    elif git -C "$COMMON" apply --reverse --check "$cve_patch" 2>/dev/null; then
+      CVE_PRESENT=$((CVE_PRESENT + 1))
+    else
+      echo "  [!] Skipped $(basename "$cve_patch") (context drift on 6.6.${K_SUB})"
+    fi
+  done
+  APPLIED_CVE_COUNT="$CVE_APPLIED"
+  echo "[+] CVE backports summary: ${CVE_APPLIED} newly applied, ${CVE_PRESENT} already present in 6.6.${K_SUB}"
+fi
 
 if [ "$VARIANT" = "ksun-susfs" ]; then
   echo "=================================================================="
@@ -260,8 +311,7 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
 
   # Clone pinned NoMount-Suite (hookless Prism VFS) and Bouteillepleine/kernel_patches (_hook/_pathhide/_ghost)
   NOMOUNT_DIR="$WORK_DIR/NoMount-Suite"
-  BP_PATCHES_DIR="$WORK_DIR/bp_kernel_patches"
-  rm -rf "$NOMOUNT_DIR" "$BP_PATCHES_DIR"
+  rm -rf "$NOMOUNT_DIR"
   retry git clone --depth=10 https://github.com/Bouteillepleine/NoMount-Suite.git "$NOMOUNT_DIR"
   if [ -n "$NOMOUNT_COMMIT" ] && [ "$NOMOUNT_COMMIT" != "latest" ]; then
     retry git -C "$NOMOUNT_DIR" fetch --depth=1 origin "$NOMOUNT_COMMIT"
@@ -271,18 +321,25 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   NOMOUNT_VERSION="$(grep -E '^#define NM_MODULE_VERSION' "$NOMOUNT_DIR/hookless/src/nomount.h" | awk '{print $3}' | tr -d '"')"
   echo "[+] NoMount-Suite commit : ${NOMOUNT_RESOLVED_COMMIT:0:12} (engine v${NOMOUNT_VERSION})"
 
-  retry git clone --depth=10 https://github.com/Bouteillepleine/kernel_patches.git "$BP_PATCHES_DIR"
-  if [ -n "$BP_PATCHES_COMMIT" ] && [ "$BP_PATCHES_COMMIT" != "latest" ]; then
-    retry git -C "$BP_PATCHES_DIR" fetch --depth=1 origin "$BP_PATCHES_COMMIT"
-    git -C "$BP_PATCHES_DIR" checkout --detach "$BP_PATCHES_COMMIT"
-  fi
-  BP_PATCHES_RESOLVED_COMMIT="$(git -C "$BP_PATCHES_DIR" rev-parse HEAD)"
-  echo "[+] Cloaks patches commit: ${BP_PATCHES_RESOLVED_COMMIT:0:12} (_hook + _pathhide + _ghost)"
+  # Ensure apply_nomount_stack.sh consumes the exact pinned local NoMount-Suite checkout
+  # instead of cloning floating origin/main (reproducibility + provenance integrity).
+  python3 - "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, "r", encoding="utf-8").read()
+old = '    git clone --depth 1 -b "${NOMOUNT_REF:-main}" https://github.com/Bouteillepleine/NoMount-Suite.git "$NM_SRC" \\'
+new = '    if [ -n "${NOMOUNT_SUITE_FOLDER:-}" ] && [ -d "$NOMOUNT_SUITE_FOLDER" ]; then cp -a "$NOMOUNT_SUITE_FOLDER" "$NM_SRC"; else git clone --depth 1 -b "${NOMOUNT_REF:-main}" https://github.com/Bouteillepleine/NoMount-Suite.git "$NM_SRC"; fi \\'
+if old not in s:
+    raise SystemExit("ERROR: Expected NoMount-Suite git clone line not found in apply_nomount_stack.sh")
+open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+print("[+] Patched apply_nomount_stack.sh to consume exact pinned local NOMOUNT_SUITE_FOLDER")
+PY
 
   # Stage A: Apply NoMount hookless Prism VFS + _hook + _pathhide + _ghost BEFORE SUSFS
   # (SUSFS_ON=true defers ghost_statfs_susfs.patch until after SUSFS patches fs/statfs.c)
   export GITHUB_WORKSPACE="$KERNEL_WS"
   export NOMOUNT_SUITE_FOLDER="$NOMOUNT_DIR"
+  export NOMOUNT_REF="$NOMOUNT_RESOLVED_COMMIT"
   export BOUTEILLE_KERNEL_PATCHES_FOLDER="$BP_PATCHES_DIR"
   export COMMON_KERNEL_FOLDER="$COMMON"
   export KSU_FOLDER="$KSUN_DIR"
@@ -294,6 +351,11 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   export GHOST_ON="true"
 
   bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" all
+  cmp -s "$NOMOUNT_DIR/hookless/src/nomount.c" "$COMMON/fs/nomount.c" || {
+    echo "ERROR: Compiled fs/nomount.c does not match pinned NoMount commit $NOMOUNT_RESOLVED_COMMIT!" >&2
+    exit 1
+  }
+  echo "[+] Verified fs/nomount.c matches pinned NoMount-Suite @ ${NOMOUNT_RESOLVED_COMMIT:0:12}"
 
   # Stage B: Clone simonpunk/susfs4ksu gki-android15-6.6 + pershoot coexistence commits
   SUSFS_DIR="$WORK_DIR/susfs4ksu"
@@ -440,7 +502,7 @@ fi
 git -C "$COMMON" add -A
 git -C "$COMMON" diff --cached --quiet || git -C "$COMMON" commit -q -m "NX789J: Integrate ${VARIANT} (clean stamp)"
 
-# 9. Compile GKI 6.6 kernel via Google Kleaf (--config=fast -> ThinLTO)
+# 9. Compile GKI 6.6 kernel via Google Kleaf (Clang ThinLTO)
 echo "=================================================================="
 echo "[*] Compiling ${GKI_FAMILY} (${KERNEL_FULL_VER}) for NX789J with Kleaf (ThinLTO)"
 echo "=================================================================="
@@ -458,7 +520,7 @@ fi
 
 BUILD_START="$(date +%s)"
 tools/bazel build \
-  --config=fast \
+  --lto=thin \
   --jobs="$(nproc)" \
   "${BAZEL_CACHE_FLAGS[@]}" \
   --defconfig_fragment=//common:nx789j_defconfig.fragment \
@@ -495,6 +557,7 @@ bash "$REPO_ROOT/scripts/package.sh" \
   --kernel-ver "$KERNEL_FULL_VER" \
   --variant "$VARIANT" \
   --patch-level "$OS_PATCH_LEVEL" \
+  --os-version "$OS_VERSION" \
   --ksu-version "$KSU_VERSION" \
   --ksu-tag "$KSU_TAG" \
   --ksu-uapi-version "$KSU_UAPI_VERSION" \
@@ -523,6 +586,8 @@ bash "$REPO_ROOT/scripts/package.sh" \
   printf 'NOMOUNT_VERSION=%q\n' "$NOMOUNT_VERSION"
   printf 'NOMOUNT_COMMIT=%q\n' "$NOMOUNT_RESOLVED_COMMIT"
   printf 'BP_PATCHES_COMMIT=%q\n' "$BP_PATCHES_RESOLVED_COMMIT"
+  printf 'OS_VERSION=%q\n' "$OS_VERSION"
+  printf 'APPLIED_CVE_COUNT=%q\n' "$APPLIED_CVE_COUNT"
   printf 'BUILT_UTS=%q\n' "$BUILT_UTS"
 } > "$OUT_DIR/build_metadata.env"
 
