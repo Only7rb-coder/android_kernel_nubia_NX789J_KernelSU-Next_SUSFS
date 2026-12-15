@@ -14,7 +14,7 @@ CONFIG_KALLSYMS_ALL=y
 
 # Security defaults (zero KMI struct layout impact)
 CONFIG_SECURITY_DMESG_RESTRICT=y
-CONFIG_BPF_UNPRIV_DEFAULT_OFF=y
+# Keep CONFIG_BPF_UNPRIV_DEFAULT_OFF unset to match stock NX789J GKI (Android init.rc sets sysctl after bpfloader)
 
 # Network performance (BBR + FQ are already built-in; zero KMI impact)
 CONFIG_DEFAULT_BBR=y

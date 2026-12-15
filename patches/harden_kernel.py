@@ -126,6 +126,13 @@ static const struct fsnotify_ops fsnotify_ops = {
     # 1b. Static .bss hash table sizing, AVD rule cap + GFP_KERNEL, uname uts_sem,
     #     bootconfig mutex, stale kpath zeroing, and domain-check static key reset
     if "NX789J_AUDIT_SUSFS_MEM_LOCK_FIXED" not in src:
+        if "#include <linux/utsname.h>" not in src:
+            src = src.replace(
+                "#include <linux/init_task.h>\n",
+                "#include <linux/init_task.h>\n#include <linux/utsname.h>\n",
+                1,
+            )
+
         old_avd_ht = "static DEFINE_HASHTABLE(SUS_AVD_ALLOWED_HLIST, 16);"
         new_avd_ht = (
             "/* NX789J_AUDIT_SUSFS_MEM_LOCK_FIXED */\n"
@@ -184,7 +191,72 @@ static const struct fsnotify_ops fsnotify_ops = {
             raise SystemExit("ERROR: susfs_add_sus_avd_allowed_by_type alloc anchor not found in fs/susfs.c")
         src = src.replace(old_avd_alloc, new_avd_alloc, 1)
 
-        old_uname = """void susfs_set_uname(void __user **user_info) {
+        old_uname_pershoot = """void susfs_set_uname(void __user **user_info) {
+\tstruct st_susfs_uname info = {0};
+
+\tif (copy_from_user(&info, (struct st_susfs_uname __user*)*user_info, sizeof(info))) {
+\t\tinfo.err = -EFAULT;
+\t\tgoto out_copy_to_user;
+\t}
+
+\tif (*info.release == '\\0' || *info.version == '\\0') {
+\t\tinfo.err = -EFAULT;
+\t\tgoto out_copy_to_user;
+\t}
+
+\twrite_seqlock(&susfs_uname_seqlock);
+\tif (!strcmp(info.release, "default")) {
+\t\tstrscpy(my_uname.release, utsname()->release, __NEW_UTS_LEN);
+\t\tis_susfs_uname_set = false;
+\t} else {
+\t\tstrscpy(my_uname.release, info.release, __NEW_UTS_LEN);
+\t\tis_susfs_uname_set = true;
+\t}
+\tif (!strcmp(info.version, "default")) {
+\t\tstrscpy(my_uname.version, utsname()->version, __NEW_UTS_LEN);
+\t} else {
+\t\tstrscpy(my_uname.version, info.version, __NEW_UTS_LEN);
+\t\tis_susfs_uname_set = true;
+\t}
+\twrite_sequnlock(&susfs_uname_seqlock);"""
+
+        new_uname_pershoot = """void susfs_set_uname(void __user **user_info) {
+\tstruct st_susfs_uname info = {0};
+\tchar def_release[__NEW_UTS_LEN + 1];
+\tchar def_version[__NEW_UTS_LEN + 1];
+
+\tif (copy_from_user(&info, (struct st_susfs_uname __user*)*user_info, sizeof(info))) {
+\t\tinfo.err = -EFAULT;
+\t\tgoto out_copy_to_user;
+\t}
+
+\tif (*info.release == '\\0' || *info.version == '\\0') {
+\t\tinfo.err = -EFAULT;
+\t\tgoto out_copy_to_user;
+\t}
+
+\tdown_read(&uts_sem);
+\tstrscpy(def_release, utsname()->release, sizeof(def_release));
+\tstrscpy(def_version, utsname()->version, sizeof(def_version));
+\tup_read(&uts_sem);
+
+\twrite_seqlock(&susfs_uname_seqlock);
+\tif (!strcmp(info.release, "default")) {
+\t\tstrscpy(my_uname.release, def_release, sizeof(my_uname.release));
+\t\tis_susfs_uname_set = false;
+\t} else {
+\t\tstrscpy(my_uname.release, info.release, sizeof(my_uname.release));
+\t\tis_susfs_uname_set = true;
+\t}
+\tif (!strcmp(info.version, "default")) {
+\t\tstrscpy(my_uname.version, def_version, sizeof(my_uname.version));
+\t} else {
+\t\tstrscpy(my_uname.version, info.version, sizeof(my_uname.version));
+\t\tis_susfs_uname_set = true;
+\t}
+\twrite_sequnlock(&susfs_uname_seqlock);"""
+
+        old_uname_upstream = """void susfs_set_uname(void __user **user_info) {
 \tstruct st_susfs_uname info = {0};
 
 \tif (copy_from_user(&info, (struct st_susfs_uname __user*)*user_info, sizeof(info))) {
@@ -210,7 +282,7 @@ static const struct fsnotify_ops fsnotify_ops = {
 \t}
 \twrite_sequnlock(&susfs_uname_seqlock);"""
 
-        new_uname = """void susfs_set_uname(void __user **user_info) {
+        new_uname_upstream = """void susfs_set_uname(void __user **user_info) {
 \tstruct st_susfs_uname info = {0};
 \tchar def_release[__NEW_UTS_LEN + 1];
 \tchar def_version[__NEW_UTS_LEN + 1];
@@ -243,9 +315,12 @@ static const struct fsnotify_ops fsnotify_ops = {
 \t}
 \twrite_sequnlock(&susfs_uname_seqlock);"""
 
-        if old_uname not in src:
+        if old_uname_pershoot in src:
+            src = src.replace(old_uname_pershoot, new_uname_pershoot, 1)
+        elif old_uname_upstream in src:
+            src = src.replace(old_uname_upstream, new_uname_upstream, 1)
+        else:
             raise SystemExit("ERROR: susfs_set_uname() anchor not found in fs/susfs.c")
-        src = src.replace(old_uname, new_uname, 1)
 
         src = src.replace(
             "\t\tstrscpy(tmp->release, my_uname.release, __NEW_UTS_LEN);\n"
@@ -547,6 +622,11 @@ def patch_ksun_seccomp_preserve(ksun_dir: str) -> None:
                 m_inc = re.search(r"^#include [^\n]*\n", s, re.M)
                 if m_inc:
                     s = s[: m_inc.end()] + inc + s[m_inc.end() :]
+
+        if "#include <linux/unistd.h>" not in s and "#include <asm/unistd.h>" not in s:
+            m_inc = re.search(r"^#include [^\n]*\n", s, re.M)
+            if m_inc:
+                s = s[: m_inc.end()] + "#include <linux/unistd.h>\n" + s[m_inc.end() :]
 
         if re.search(r"\bdisable_seccomp\b", s):
             raise SystemExit(f"ERROR: disable_seccomp still referenced in {rel}")
