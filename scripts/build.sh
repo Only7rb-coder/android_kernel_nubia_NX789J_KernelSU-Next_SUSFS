@@ -368,6 +368,9 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   # Verify all 4 NoMount/cloak families landed with zero deferred states
   bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" verify
   rm -f "$COMMON/.nomount_seqno_state" "$COMMON/.nomount_setprocattr_state" "$COMMON/.nomount_statfs_state"
+  # Restore stock gki_defconfig so Kleaf's savedefconfig check passes cleanly;
+  # CONFIG_NOMOUNT=y is enabled via --defconfig_fragment=//common:nx789j_defconfig.fragment.
+  git -C "$COMMON" checkout -- arch/arm64/configs/gki_defconfig
 
   if grep -q 'VMA_PAD_START(' fs/proc/task_mmu.c && ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' fs/proc/task_mmu.c; then
     sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' fs/proc/task_mmu.c
