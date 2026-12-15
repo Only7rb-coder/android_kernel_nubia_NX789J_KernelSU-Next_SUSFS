@@ -83,6 +83,13 @@ cp "$IMAGE_PATH" "$WORK/ak3/Image"
 chmod 0755 "$WORK/ak3/anykernel.sh" "$WORK/ak3/META-INF/com/google/android/update-binary"
 chmod 0755 "$WORK/ak3/tools/"*
 
+# Guard against 32-bit ARM binaries (SM8750 / Snapdragon 8 Elite is 64-bit-only)
+if file "$WORK/ak3/tools/"* | grep -qi "32-bit"; then
+  echo "ERROR: 32-bit ELF detected in anykernel3/tools/ (SM8750 has no AArch32 EL0)!" >&2
+  file "$WORK/ak3/tools/"* >&2
+  exit 1
+fi
+
 echo "[*] Creating AnyKernel3 zip: $ZIP_NAME"
 (
   cd "$WORK/ak3"
