@@ -12,6 +12,7 @@ All notable changes to `android_kernel_nubia_NX789J_KernelSU-Next_SUSFS` are doc
   - `_hook` + `patches/equalise_setprocattr_pershoot.py`: SELinux policy-edge masking, UID-gated AVC audit filtering, `selinuxfs` poison-input timing equalisation, and `/proc/self/attr/current` parse timing equalisation across both `pershoot/KernelSU-Next` and SUSFS `hooks.c`.
   - `patches/hide_nomount_kallsyms.py`: Extended `/proc/kallsyms` build-time symbol hiding covering NoMount, `_pathhide`, `_ghost`, and `_hook` symbols.
 - Deterministic SUSFS v2.4.0 coexistence reconciliation (`apply_susfs_kernel.sh` + 7 guard-site assertions + deferred `ghost_statfs_susfs.patch` + full `apply_nomount_stack.sh verify`).
+- Updated pinned `pershoot/KernelSU-Next` `dev-susfs` commit to `8f41fd04a15b639bdfe8424058631830a3635bf1` and added explicit commit fetch fallback before detached checkout.
 - Updated artifact suffix to `KSUN_SUSFS_NOMOUNT` and added `--nomount-commit` / `--bp-patches-commit` build & CI overrides.
 
 ## [v0.1.0-alpha.1] - Unreleased / Experimental

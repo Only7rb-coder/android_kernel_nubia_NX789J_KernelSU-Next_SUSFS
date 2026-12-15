@@ -27,7 +27,7 @@ BUILD_BOOT_IMG="true"
 SKIP_SYNC="false"
 
 # Reproducible pinned component commits (pass 'latest' to track upstream HEAD)
-KSU_COMMIT="9629ddc1f9575f8bf3e46608e6228ca161b0ded4"        # pershoot/KernelSU-Next dev-susfs (post-v3.4.2 + SUSFS v2.4.0)
+KSU_COMMIT="8f41fd04a15b639bdfe8424058631830a3635bf1"        # pershoot/KernelSU-Next dev-susfs (post-v3.4.2 + SUSFS v2.4.0)
 KSU_UAPI_VERSION="5"                                         # 5 = official KernelSU-Next Manager v3.4.2; 'upstream' = dev HEAD
 SUSFS_COMMIT="d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e"      # simonpunk/susfs4ksu gki-android15-6.6 (v2.4.0)
 NOMOUNT_COMMIT="1815a8cc434b1142020941fcdd78f0fcd9471036"    # Bouteillepleine/NoMount-Suite main (Prism hookless engine v1.36.14)
@@ -202,6 +202,9 @@ if [ "$VARIANT" = "ksun-susfs" ]; then
   rm -rf "$KSUN_DIR" "$COMMON/drivers/kernelsu"
   retry git clone https://github.com/pershoot/KernelSU-Next.git -b dev-susfs "$KSUN_DIR"
   if [ -n "$KSU_COMMIT" ] && [ "$KSU_COMMIT" != "latest" ]; then
+    if ! git -C "$KSUN_DIR" cat-file -e "${KSU_COMMIT}^{commit}" 2>/dev/null; then
+      retry git -C "$KSUN_DIR" fetch origin "$KSU_COMMIT"
+    fi
     git -C "$KSUN_DIR" checkout --detach "$KSU_COMMIT"
   fi
   KSU_RESOLVED_COMMIT="$(git -C "$KSUN_DIR" rev-parse HEAD)"

@@ -19,7 +19,7 @@ Reproducible Pure AOSP **Android 15/16 GKI 2.0 (`android15-6.6`)** kernel builde
 | **GKI Family & Build System** | `android15-6.6`, Google **Kleaf** (`tools/bazel`, Clang + ThinLTO) |
 | **Default Baseline (`2025-07`)** | `6.6.92-android15-8-g3637f4904cf5-ab13944661-4k` (`android15-6.6-2025-07_r10`, RedMagicOS 11 / Android 16 stock) |
 | **Alternate Baseline (`2024-11`)** | `6.6.56-android15-8-g38447e018c92-ab12829524-4k` (`android15-6.6-2024-11_r7`, RedMagicOS 10 / Android 15 stock) |
-| **KernelSU-Next** | `pershoot/KernelSU-Next` `dev-susfs` commit `9629ddc1f9575f8bf3e46608e6228ca161b0ded4` (upstream `KernelSU-Next/KernelSU-Next` `dev` post-`v3.4.2`, default UAPI `v5` for released Manager `v3.4.2`) |
+| **KernelSU-Next** | `pershoot/KernelSU-Next` `dev-susfs` commit `8f41fd04a15b639bdfe8424058631830a3635bf1` (upstream `KernelSU-Next/KernelSU-Next` `dev` post-`v3.4.2`, default UAPI `v5` for released Manager `v3.4.2`) |
 | **SUSFS** | `simonpunk/susfs4ksu` `gki-android15-6.6` commit `d04eb3aea3afe4e56863b5e6d4cdc25eca935e3e` (`v2.4.0`) + `pershoot/susfs4ksu` coexistence commits `6387756d` & `161c058f` |
 | **NoMount (Prism VFS)** | `Bouteillepleine/NoMount-Suite` commit `1815a8cc434b1142020941fcdd78f0fcd9471036` (hookless engine `v1.36.14`, `CONFIG_NOMOUNT=y`) |
 | **Kernel Hiding Cloaks** | `Bouteillepleine/kernel_patches` commit `51bf2d986a7ebe20004ad06ef9570de8861da533` (`_hook` + `_pathhide` + `_ghost`, zero KMI/ABI drift) + `setprocattr` timing equalisation + extended `/proc/kallsyms` filtering |
