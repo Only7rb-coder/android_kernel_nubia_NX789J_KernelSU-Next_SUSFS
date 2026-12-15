@@ -126,6 +126,26 @@ static const struct fsnotify_ops fsnotify_ops = {
     # 1b. Static .bss hash table sizing, AVD rule cap + GFP_KERNEL, uname uts_sem,
     #     bootconfig mutex, stale kpath zeroing, and domain-check static key reset
     if "NX789J_AUDIT_SUSFS_MEM_LOCK_FIXED" not in src:
+        old_log_else = """#else
+#define SUSFS_LOGI(fmt, ...) 
+#define SUSFS_LOGE(fmt, ...) 
+#endif"""
+        new_log_else = """#else
+#define SUSFS_LOGI(fmt, ...) do { } while (0)
+#define SUSFS_LOGE(fmt, ...) do { } while (0)
+#define SUSFS_LOGI_RL(fmt, ...) do { } while (0)
+#define SUSFS_LOGE_RL(fmt, ...) do { } while (0)
+#endif"""
+        if old_log_else in src:
+            src = src.replace(old_log_else, new_log_else, 1)
+        elif "#define SUSFS_LOGI_RL" in src and "#define SUSFS_LOGI_RL(fmt, ...) do" not in src:
+            src = re.sub(
+                r"#else\n#define SUSFS_LOGI\(fmt, \.\.\.\)[ \t]*\n#define SUSFS_LOGE\(fmt, \.\.\.\)[ \t]*\n#endif",
+                new_log_else,
+                src,
+                count=1,
+            )
+
         if "#include <linux/utsname.h>" not in src:
             src = src.replace(
                 "#include <linux/init_task.h>\n",
