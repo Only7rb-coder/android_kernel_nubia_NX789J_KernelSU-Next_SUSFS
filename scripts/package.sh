@@ -86,7 +86,7 @@ chmod 0755 "$WORK/ak3/tools/"*
 echo "[*] Creating AnyKernel3 zip: $ZIP_NAME"
 (
   cd "$WORK/ak3"
-  zip -r9 "$OUT_DIR/$ZIP_NAME" . -x '*.git*'
+  zip -r6 -X "$OUT_DIR/$ZIP_NAME" . -x '*.git*'
 )
 
 # 2. Compressed ARM64 Image.gz
