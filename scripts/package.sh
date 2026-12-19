@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package compiled ARM64 GKI 6.6 Image for Nubia RedMagic 10 Pro (NX789J) into:
+# Package compiled ARM64 GKI 6.6.56 Image for Nubia RedMagic 10 Pro (NX789J) into:
 #   - AnyKernel3 flashable ZIP (slot-aware, automatic stock boot backup, dynamic banner)
 #   - Compressed Image.gz
 #   - Pure GKI Header v4 boot.img with AVB hash footer (96 MiB = 100663296 bytes)
@@ -16,9 +16,9 @@ BOOT_PART_SIZE=100663296
 IMAGE_PATH=""
 OUT_DIR=""
 KERNEL_FULL_VER=""
-VARIANT="ksun-susfs-nomount"
-OS_PATCH_LEVEL="2025-07"
-OS_VERSION=""
+VARIANT="ksun-susfs"
+OS_PATCH_LEVEL="2024-11"
+OS_VERSION="15"
 KSU_VERSION=""
 KSU_TAG=""
 KSU_UAPI_VERSION="5"
@@ -55,13 +55,17 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 case "$VARIANT" in
-  ksun-susfs-nomount)
-    TAG_SUFFIX="KSUN_SUSFS_NOMOUNT"
-    DISPLAY_VARIANT="KSUN + SUSFS + NoMount"
-    ;;
   ksun-susfs)
     TAG_SUFFIX="KSUN_SUSFS"
-    DISPLAY_VARIANT="KSUN + SUSFS"
+    DISPLAY_VARIANT="KSUN + Hardened SUSFS"
+    ;;
+  ksun-only)
+    TAG_SUFFIX="KSUN_ONLY"
+    DISPLAY_VARIANT="KSUN Only - Most Stable"
+    ;;
+  ksun-susfs-nomount)
+    TAG_SUFFIX="KSUN_SUSFS_NOMOUNT"
+    DISPLAY_VARIANT="KSUN + SUSFS + NoMount (Experimental)"
     ;;
   vanilla)
     TAG_SUFFIX="Vanilla"
@@ -81,24 +85,29 @@ BOOT_IMG_NAME="boot_NX789J_Android15_${KERNEL_FULL_VER}_${TAG_SUFFIX}.img"
 cp -a "$REPO_ROOT/anykernel3/." "$WORK/ak3/"
 cp "$IMAGE_PATH" "$WORK/ak3/Image"
 
-KERNEL_STRING="NX789J Android 15/16 GKI ${KERNEL_FULL_VER} (${DISPLAY_VARIANT})"
+KERNEL_STRING="NX789J Android 15 GKI ${KERNEL_FULL_VER} (${DISPLAY_VARIANT})"
 sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_STRING}|" "$WORK/ak3/anykernel.sh"
 
 {
   echo "Device   : Nubia RedMagic 10 Pro (NX789J / NX789S / SM8750 / sun)"
-  echo "Kernel   : ${KERNEL_FULL_VER}-android15 (${OS_PATCH_LEVEL}, 4K GKI)"
+  echo "Kernel   : ${KERNEL_FULL_VER}-android15 (${OS_PATCH_LEVEL} / android15-6.6-2024-11_r7, 4K GKI)"
   echo "Variant  : ${TAG_SUFFIX}"
-  if [ "$VARIANT" = "ksun-susfs-nomount" ]; then
-    echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Inline Hooks)"
-    echo "SUSFS    : ${SUSFS_VERSION:-v2.4.0}"
-    echo "NoMount  : v${NOMOUNT_VERSION:-unknown} (Hookless Prism VFS)"
-    echo "Cloaks   : _hook (SELinux timing+policy) + _pathhide (maps/pagemap/mincore) + _ghost (VFS/proc/sock) + kallsyms"
+  if [ "$VARIANT" = "ksun-only" ]; then
+    echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Pure Kprobes/LSM — Most Stable)"
+    echo "SUSFS    : Disabled (stock 6.6.56 VFS untouched)"
+    echo "NoMount  : Disabled"
   elif [ "$VARIANT" = "ksun-susfs" ]; then
+    echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Inline Hooks, freezable-wq hardened)"
+    echo "SUSFS    : ${SUSFS_VERSION:-v2.4.0} (VFS/RCU/readdir/faccessat/fsnotify hardened, extended kallsyms hiding)"
+    echo "NoMount  : Disabled (Recommended Daily Driver)"
+  elif [ "$VARIANT" = "ksun-susfs-nomount" ]; then
     echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Inline Hooks)"
-    echo "SUSFS    : ${SUSFS_VERSION:-v2.4.0} (NoMount-free, extended kallsyms hiding)"
+    echo "SUSFS    : ${SUSFS_VERSION:-v2.4.0} (VFS/suspend hardened)"
+    echo "NoMount  : v${NOMOUNT_VERSION:-unknown} (OPTIONAL/EXPERIMENTAL Hookless Prism VFS + _hook/_pathhide/_ghost)"
   else
-    echo "Root     : None (Vanilla GKI)"
+    echo "Root     : None (Pure Stock AOSP 6.6.56 Vanilla GKI)"
   fi
+  echo "PM Fix   : s2idle wake-storm guard + seq_lseek NULL guard + 6.6 CVE backports"
   if [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]]; then
     echo "Built    : $(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M UTC')"
   else
@@ -134,7 +143,7 @@ gzip -9 -c "$IMAGE_PATH" > "$OUT_DIR/$IMG_GZ_NAME"
 if [ "$BUILD_BOOT_IMG" = "true" ]; then
   log "[*] Packing pure GKI v4 boot.img: $BOOT_IMG_NAME"
   PATCH_YM="$OS_PATCH_LEVEL"
-  [[ "$PATCH_YM" =~ ^[0-9]{4}-[0-9]{2}$ ]] || PATCH_YM="$(date -u +%Y-%m)"
+  [[ "$PATCH_YM" =~ ^[0-9]{4}-[0-9]{2}$ ]] || PATCH_YM="2024-11"
   python3 "$REPO_ROOT/scripts/mkbootimg_v4.py" \
     "$IMAGE_PATH" "$OUT_DIR/$BOOT_IMG_NAME" \
     --max-size "$BOOT_PART_SIZE"
@@ -150,9 +159,7 @@ if [ "$BUILD_BOOT_IMG" = "true" ]; then
 
   if [ -n "$AVBTOOL" ]; then
     log "[*] Applying AVB hash footer (96 MiB, ALGORITHM NONE) using $AVBTOOL"
-    if [ -z "$OS_VERSION" ]; then
-      if [ "$OS_PATCH_LEVEL" = "2024-11" ]; then OS_VERSION="15"; else OS_VERSION="16"; fi
-    fi
+    [ -n "$OS_VERSION" ] || OS_VERSION="15"
     AVB_RUNNER=("$AVBTOOL")
     [[ "$AVBTOOL" == *.py ]] && AVB_RUNNER=(python3 "$AVBTOOL")
     "${AVB_RUNNER[@]}" add_hash_footer \

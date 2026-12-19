@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Unified Android 15 GKI 6.6 build orchestrator for Nubia RedMagic 10 Pro (NX789J / SM8750 / sun / aston).
+# Unified Android 15 GKI 6.6.56 build orchestrator for Nubia RedMagic 10 Pro (NX789J / SM8750 / sun / aston).
+# Locked strictly to stock RedMagicOS 10 baseline: android15-6.6-2024-11_r7 (exact 6.6.56).
 # Works identically for local builds and GitHub Actions CI.
 set -euo pipefail
 
@@ -11,6 +12,7 @@ PIPELINE_START="$(date +%s)"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_DEVICE="NX789J"
 GKI_FAMILY="android15-6.6"
+EXPECTED_KERNEL_VER="6.6.56"
 
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-NX789J Kernel CI}"
 export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-ci@nx789j-kernel.local}"
@@ -25,8 +27,8 @@ import json, shlex, sys
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 pins = cfg["pinned_components"]
 kv = {
-    "OS_PATCH_LEVEL": cfg.get("default_target", "2025-07"),
-    "VARIANT": cfg.get("default_variant", "ksun-susfs-nomount"),
+    "OS_PATCH_LEVEL": cfg.get("default_target", "2024-11"),
+    "VARIANT": cfg.get("default_variant", "ksun-susfs"),
     "KSU_COMMIT": pins["ksu"]["commit"],
     "KSU_UAPI_VERSION": pins["ksu"]["default_uapi_version"],
     "SUSFS_COMMIT": pins["susfs"]["commit"],
@@ -56,18 +58,19 @@ Usage: scripts/build.sh [options]
 
 Options:
   --device <NX789J|NX789S>         Device guard (rejects non-NX789J targets)
-  --patch-level <YYYY-MM|lts>      Android 15 6.6 GKI patch level (default: 2025-07 -> 6.6.92 RMOS 11 stock)
-  --stock-tag <tag>                Explicit AOSP release tag for common/ (auto-pinned for stock baselines)
-  --variant <variant>              Build variant (default: ksun-susfs-nomount):
-                                     ksun-susfs-nomount : KSU-Next + SUSFS v2.4.0 + NoMount Prism VFS + Cloaks
-                                     ksun-susfs         : KSU-Next + SUSFS v2.4.0 (without NoMount/Cloaks)
-                                     vanilla            : Pure AOSP GKI 6.6 control build
+  --patch-level <2024-11>          Locked Android 15 6.6 GKI baseline (2024-11 -> exact stock 6.6.56 RMOS 10)
+  --stock-tag <tag>                AOSP release tag for common/ (default: android15-6.6-2024-11_r7)
+  --variant <variant>              Build variant (default: ksun-susfs):
+                                     ksun-susfs         : RECOMMENDED DAILY DRIVER — KSU-Next + hardened SUSFS v2.4.0 (NoMount OFF)
+                                     ksun-only          : MOST STABLE — Pure KSU-Next, zero SUSFS/NoMount VFS hooks
+                                     ksun-susfs-nomount : OPTIONAL/EXPERIMENTAL — Adds NoMount Prism VFS + _hook/_pathhide/_ghost
+                                     vanilla            : Pure stock AOSP GKI 6.6.56 control build
   --brand <string>                 Optional kernel branding suffix (default: empty = stock KMI)
   --keep-kmi <true|false>          Preserve -android15-<KMI_GEN> when branding (default: true)
   --work-dir <path>                Build workspace directory (default: ./work)
   --out-dir <path>                 Output artifacts directory (default: ./dist)
   --build-boot-img <true|false>    Also pack GKI v4 boot.img alongside AnyKernel3 ZIP (default: true)
-  --cve-backports <true|false>     Apply KMI-safe 6.6 CVE backports + seq_lseek NULL guard (default: true)
+  --cve-backports <true|false>     Apply KMI-safe 6.6 CVE backports + s2idle & seq_lseek stability fixes (default: true)
   --ksu-commit <sha|latest>        Pin KernelSU-Next (dev-susfs) commit (default: config/targets.json pin)
   --ksu-uapi-version <N|upstream>  KernelSU-Next UAPI version (default: 5 for Manager v3.4.2; 6, 7, or upstream)
   --susfs-commit <sha|latest>      Pin susfs4ksu (gki-android15-6.6) commit (default: config/targets.json pin)
@@ -109,10 +112,15 @@ case "$DEVICE_CHECK" in
     ;;
 esac
 
+if [ "$OS_PATCH_LEVEL" != "2024-11" ]; then
+  log_err "Refusing --patch-level '${OS_PATCH_LEVEL}'. Baseline is strictly locked to '2024-11' (exact stock 6.6.56 / android15-6.6-2024-11_r7) to match stock NX789J RedMagicOS 10 vendor_dlkm and prevent screen-off/suspend restarts."
+  exit 1
+fi
+
 case "$VARIANT" in
-  ksun-susfs-nomount|ksun-susfs|vanilla) ;;
+  ksun-susfs|ksun-only|ksun-susfs-nomount|vanilla) ;;
   *)
-    log_err "--variant must be 'ksun-susfs-nomount', 'ksun-susfs', or 'vanilla' (got: $VARIANT)"
+    log_err "--variant must be 'ksun-susfs', 'ksun-only', 'ksun-susfs-nomount', or 'vanilla' (got: $VARIANT)"
     exit 2
     ;;
 esac
@@ -123,7 +131,7 @@ import json, shlex, sys
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 date = sys.argv[2]
 tag = ""
-os_ver = "15" if date == "2024-11" else "16"
+os_ver = "15"
 for t in cfg.get("targets", []):
     if t.get("date") == date:
         tag = t.get("aosp_tag", "")
@@ -153,17 +161,17 @@ KERNEL_WS="$WORK_DIR/kernel"
 export PATH="$WORK_DIR/bin:$PATH"
 
 log "=================================================================="
-log "[*] NX789J GKI 6.6 Build Pipeline"
+log "[*] NX789J GKI 6.6.56 Stability-First Build Pipeline"
 log "[*] Device      : ${DEVICE_CHECK} (SM8750 / sun / aston)"
-log "[*] Target      : ${GKI_FAMILY}-${OS_PATCH_LEVEL}${STOCK_TAG:+ (tag ${STOCK_TAG})} / Android ${OS_VERSION}"
+log "[*] Target      : ${GKI_FAMILY}-${OS_PATCH_LEVEL} (pinned tag ${STOCK_TAG}) / Android ${OS_VERSION}"
 log "[*] Variant     : ${VARIANT}"
-log "[*] CVE Patches : ${CVE_BACKPORTS}"
+log "[*] Stability   : CVE backports + s2idle wake fix + seq_lseek guard = ${CVE_BACKPORTS}"
 log "=================================================================="
 
 # 1. Static repo validation
 bash "$REPO_ROOT/scripts/verify.sh" --static
 
-# 2. Sync AOSP GKI 6.6 workspace
+# 2. Sync AOSP GKI 6.6.56 workspace
 if [ "$SKIP_SYNC" != "true" ]; then
   SETUP_ARGS=(--device "$DEVICE_CHECK" --patch-level "$OS_PATCH_LEVEL" --work-dir "$WORK_DIR")
   [ -n "$STOCK_TAG" ] && SETUP_ARGS+=(--stock-tag "$STOCK_TAG")
@@ -173,28 +181,26 @@ fi
 COMMON="$KERNEL_WS/common"
 [ -d "$COMMON" ] || { log_err "$COMMON missing"; exit 1; }
 
-# Verify synced kernel family is strictly 6.6.x
+# Strictly enforce exact stock 6.6.56 baseline (refuse 6.6.92 or any newer sublevel!)
 K_VER="$(awk '/^VERSION =/{print $3; exit}' "$COMMON/Makefile")"
 K_PATCH="$(awk '/^PATCHLEVEL =/{print $3; exit}' "$COMMON/Makefile")"
 K_SUB="$(awk '/^SUBLEVEL =/{print $3; exit}' "$COMMON/Makefile")"
 KERNEL_FULL_VER="${K_VER}.${K_PATCH}.${K_SUB}"
-if [ "${K_VER}.${K_PATCH}" != "6.6" ]; then
-  log_err "Synced kernel version ${KERNEL_FULL_VER} is not 6.6.x! Refusing mismatched GKI family for NX789J."
+if [ "$KERNEL_FULL_VER" != "$EXPECTED_KERNEL_VER" ]; then
+  log_err "Synced kernel version is ${KERNEL_FULL_VER}, expected exact stock baseline ${EXPECTED_KERNEL_VER} (${STOCK_TAG})! Refusing mismatched baseline."
   exit 1
 fi
 
 KMI_GEN="$(grep -h '^KMI_GENERATION=' "$COMMON/build.config.common" "$COMMON/build.config.constants" 2>/dev/null | head -n1 | cut -d= -f2 || true)"
 KERNEL_SOURCE_COMMIT="$(git -C "$COMMON" rev-parse HEAD 2>/dev/null || echo unknown)"
-log "[+] Synced GKI kernel: ${KERNEL_FULL_VER} (${GKI_FAMILY}, KMI=${KMI_GEN:-unknown}, commit=${KERNEL_SOURCE_COMMIT:0:12})"
+log "[+] Verified exact stock GKI baseline: ${KERNEL_FULL_VER} (${GKI_FAMILY}, KMI=${KMI_GEN:-unknown}, commit=${KERNEL_SOURCE_COMMIT:0:12})"
 
 # 3. Deterministic build timestamp from AOSP common commit
 COMMIT_EPOCH="$(git -C "$COMMON" log -1 --pretty=%ct 2>/dev/null || true)"
 if [[ "$COMMIT_EPOCH" =~ ^[0-9]+$ ]] && [ "$COMMIT_EPOCH" -gt 0 ]; then
   export SOURCE_DATE_EPOCH="$COMMIT_EPOCH"
-elif [[ "$OS_PATCH_LEVEL" =~ ^[0-9]{4}-[0-9]{2}$ ]]; then
-  export SOURCE_DATE_EPOCH="$(date -u -d "${OS_PATCH_LEVEL}-05 04:20:00 UTC" +%s)"
 else
-  export SOURCE_DATE_EPOCH="$(date -u +%s)"
+  export SOURCE_DATE_EPOCH="$(date -u -d "${OS_PATCH_LEVEL}-05 04:20:00 UTC" +%s)"
 fi
 export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}")"
 export KBUILD_BUILD_USER="kleaf"
@@ -237,8 +243,9 @@ NOMOUNT_RESOLVED_COMMIT=""
 BP_PATCHES_RESOLVED_COMMIT=""
 APPLIED_CVE_COUNT="0"
 SEQ_LSEEK_GUARD="false"
+S2IDLE_WAKE_FIX="false"
 
-# Clone pinned Bouteillepleine/kernel_patches (used for CVE backports, seq_lseek guard,
+# Clone pinned Bouteillepleine/kernel_patches (used for CVE backports, s2idle & seq_lseek fixes,
 # SUSFS patch reconciler, and optional NoMount + _hook/_pathhide/_ghost cloaks)
 BP_PATCHES_DIR="$WORK_DIR/bp_kernel_patches"
 rm -rf "$BP_PATCHES_DIR"
@@ -250,9 +257,9 @@ if [ -n "$BP_PATCHES_COMMIT" ] && [ "$BP_PATCHES_COMMIT" != "latest" ]; then
   git -C "$BP_PATCHES_DIR" checkout --detach "$BP_PATCHES_COMMIT"
 fi
 BP_PATCHES_RESOLVED_COMMIT="$(git -C "$BP_PATCHES_DIR" rev-parse HEAD)"
-log "[+] Cloaks/CVE patches commit: ${BP_PATCHES_RESOLVED_COMMIT:0:12}"
+log "[+] Stability/CVE patches commit: ${BP_PATCHES_RESOLVED_COMMIT:0:12}"
 
-# 6a. Apply KMI-safe 6.6 CVE security backports + seq_lseek NULL-deref guard
+# 6a. Apply KMI-safe 6.6 CVE security backports + s2idle wake storm fix + seq_lseek NULL guard
 if [ "$CVE_BACKPORTS" = "true" ]; then
   if [ -d "$BP_PATCHES_DIR/common/cve/6.6" ]; then
     log "[*] Applying 6.6 CVE security backports to $COMMON..."
@@ -289,18 +296,37 @@ if [ "$CVE_BACKPORTS" = "true" ]; then
       log "[*] seq_lseek NULL-deref guard already present"
     fi
   fi
+
+  S2IDLE_PATCH="$BP_PATCHES_DIR/common/avoid_extra_s2idle_wake_attempts.patch"
+  if [ -f "$S2IDLE_PATCH" ]; then
+    if git -C "$COMMON" apply --check "$S2IDLE_PATCH" 2>/dev/null; then
+      git -C "$COMMON" apply "$S2IDLE_PATCH"
+      S2IDLE_WAKE_FIX="true"
+      log "[+] Applied PM/s2idle stability fix: avoid_extra_s2idle_wake_attempts.patch (drivers/base/power/wakeup.c)"
+    elif git -C "$COMMON" apply --reverse --check "$S2IDLE_PATCH" 2>/dev/null; then
+      S2IDLE_WAKE_FIX="true"
+      log "[*] avoid_extra_s2idle_wake_attempts.patch already present"
+    fi
+  fi
 fi
 
-# 6b. Integrate KernelSU-Next + SUSFS v2.4.0 (+ optional NoMount Prism VFS & Cloaks)
-if [ "$VARIANT" = "ksun-susfs-nomount" ] || [ "$VARIANT" = "ksun-susfs" ]; then
+# 6b. Integrate KernelSU-Next (+ optional SUSFS v2.4.0 + optional NoMount Prism VFS)
+if [ "$VARIANT" = "ksun-only" ] || [ "$VARIANT" = "ksun-susfs" ] || [ "$VARIANT" = "ksun-susfs-nomount" ]; then
+  USE_SUSFS="false"
   USE_NOMOUNT="false"
-  [ "$VARIANT" = "ksun-susfs-nomount" ] && USE_NOMOUNT="true"
+  [ "$VARIANT" = "ksun-susfs" ] && USE_SUSFS="true"
+  if [ "$VARIANT" = "ksun-susfs-nomount" ]; then
+    USE_SUSFS="true"
+    USE_NOMOUNT="true"
+  fi
 
   log "=================================================================="
-  if [ "$USE_NOMOUNT" = "true" ]; then
-    log "[*] Integrating KernelSU-Next + NoMount (Prism VFS) + Cloaks (_hook/_pathhide/_ghost) + SUSFS v2.4.0"
+  if [ "$VARIANT" = "ksun-only" ]; then
+    log "[*] Integrating KernelSU-Next ONLY (Most Stable — zero SUSFS/NoMount VFS hooks)"
+  elif [ "$USE_NOMOUNT" = "true" ]; then
+    log "[*] Integrating KernelSU-Next + Hardened SUSFS v2.4.0 + OPTIONAL NoMount Prism VFS & Cloaks (Experimental)"
   else
-    log "[*] Integrating KernelSU-Next + SUSFS v2.4.0 (NoMount-free variant)"
+    log "[*] Integrating KernelSU-Next + Hardened SUSFS v2.4.0 (RECOMMENDED DAILY DRIVER — NoMount OFF)"
   fi
   log "=================================================================="
   cd "$KERNEL_WS"
@@ -325,8 +351,6 @@ if [ "$VARIANT" = "ksun-susfs-nomount" ] || [ "$VARIANT" = "ksun-susfs" ]; then
   log "[+] KernelSU-Next version: ${KSU_VERSION} (tag ${KSU_TAG})"
 
   # Inject deterministic KSU_GIT_VERSION / KSU_GIT_TAG BEFORE `ifdef KSU_GIT_VERSION_VALID`
-  # so Kleaf's sandboxed build (without .git) compiles the exact -DKSU_VERSION and
-  # -DKSU_VERSION_TAG into ccflags-y instead of falling back to 1 / v0.0.1.
   KBUILD="$KSUN_DIR/kernel/Kbuild"
   if [ -f "$KBUILD" ] && ! grep -q '^# NX789J CI: deterministic KSU_VERSION' "$KBUILD"; then
     python3 - "$KBUILD" "$KSU_COUNT" "$KSU_TAG" <<'PY'
@@ -374,7 +398,7 @@ PY
   grep -q 'source "drivers/kernelsu/Kconfig"' "$COMMON/drivers/Kconfig" \
     || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' "$COMMON/drivers/Kconfig"
 
-  # Stage A (only for ksun-susfs-nomount): Apply NoMount hookless Prism VFS + _hook + _pathhide + _ghost BEFORE SUSFS
+  # Stage A (OPTIONAL, only for ksun-susfs-nomount): Apply NoMount Prism VFS + _hook + _pathhide + _ghost BEFORE SUSFS
   if [ "$USE_NOMOUNT" = "true" ]; then
     NOMOUNT_DIR="$WORK_DIR/NoMount-Suite"
     rm -rf "$NOMOUNT_DIR"
@@ -389,9 +413,6 @@ PY
     NOMOUNT_VERSION="$(grep -E '^#define NM_MODULE_VERSION' "$NOMOUNT_DIR/hookless/src/nomount.h" | awk '{print $3}' | tr -d '"')"
     log "[+] NoMount-Suite commit : ${NOMOUNT_RESOLVED_COMMIT:0:12} (engine v${NOMOUNT_VERSION})"
 
-    # Upstream apply_nomount_stack.sh >= 325ec1a natively accepts 40-hex commit SHAs in NOMOUNT_REF.
-    # Also teach it to copy our already-verified local checkout cleanly so builds avoid redundant clones
-    # and remain compatible with both >= 325ec1a and older --bp-patches-commit overrides.
     python3 - "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" <<'PY'
 import sys
 p = sys.argv[1]
@@ -409,7 +430,7 @@ if modern in s:
         '    elif [[ "${NOMOUNT_REF:-}" =~ ^[0-9a-f]{40}$ ]]; then'
     )
     open(p, "w", encoding="utf-8").write(s.replace(modern, repl, 1))
-    print("[+] Enabled local pinned NOMOUNT_SUITE_FOLDER fast-path in apply_nomount_stack.sh (modern 40-hex layout)")
+    print("[+] Enabled local pinned NOMOUNT_SUITE_FOLDER fast-path in apply_nomount_stack.sh")
 elif legacy in s:
     repl = (
         '    if [ -n "${NOMOUNT_SUITE_FOLDER:-}" ] && [ -d "$NOMOUNT_SUITE_FOLDER" ]; then '
@@ -418,8 +439,6 @@ elif legacy in s:
     )
     open(p, "w", encoding="utf-8").write(s.replace(legacy, repl, 1))
     print("[+] Enabled local pinned NOMOUNT_SUITE_FOLDER fast-path in apply_nomount_stack.sh (legacy layout)")
-else:
-    print("[*] Using apply_nomount_stack.sh native NOMOUNT_REF commit fetch")
 PY
 
     export GITHUB_WORKSPACE="$KERNEL_WS"
@@ -443,97 +462,90 @@ PY
     log "[+] Verified fs/nomount.c matches pinned NoMount-Suite @ ${NOMOUNT_RESOLVED_COMMIT:0:12}"
   fi
 
-  # Stage B: Clone simonpunk/susfs4ksu gki-android15-6.6 + pershoot coexistence commits
-  SUSFS_DIR="$WORK_DIR/susfs4ksu"
-  rm -rf "$SUSFS_DIR"
-  retry git clone --depth=10 -b "gki-${GKI_FAMILY}" https://gitlab.com/simonpunk/susfs4ksu.git "$SUSFS_DIR"
-  if [ -n "$SUSFS_COMMIT" ] && [ "$SUSFS_COMMIT" != "latest" ]; then
-    if ! git -C "$SUSFS_DIR" cat-file -e "${SUSFS_COMMIT}^{commit}" 2>/dev/null; then
-      retry git -C "$SUSFS_DIR" fetch --depth=1 origin "$SUSFS_COMMIT"
+  # Stage B (ksun-susfs & ksun-susfs-nomount): Integrate SUSFS v2.4.0 + pershoot coexistence
+  if [ "$USE_SUSFS" = "true" ]; then
+    SUSFS_DIR="$WORK_DIR/susfs4ksu"
+    rm -rf "$SUSFS_DIR"
+    retry git clone --depth=10 -b "gki-${GKI_FAMILY}" https://gitlab.com/simonpunk/susfs4ksu.git "$SUSFS_DIR"
+    if [ -n "$SUSFS_COMMIT" ] && [ "$SUSFS_COMMIT" != "latest" ]; then
+      if ! git -C "$SUSFS_DIR" cat-file -e "${SUSFS_COMMIT}^{commit}" 2>/dev/null; then
+        retry git -C "$SUSFS_DIR" fetch --depth=1 origin "$SUSFS_COMMIT"
+      fi
+      git -C "$SUSFS_DIR" checkout --detach "$SUSFS_COMMIT"
     fi
-    git -C "$SUSFS_DIR" checkout --detach "$SUSFS_COMMIT"
+    SUSFS_RESOLVED_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
+
+    retry git -C "$SUSFS_DIR" fetch --depth=2 https://gitlab.com/pershoot/susfs4ksu.git \
+      "$SUSFS_COEXIST_1" "$SUSFS_COEXIST_2"
+    git -C "$SUSFS_DIR" cherry-pick "$SUSFS_COEXIST_1"
+    git -C "$SUSFS_DIR" cherry-pick "$SUSFS_COEXIST_2"
+
+    SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$SUSFS_DIR/kernel_patches/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
+    log "[+] SUSFS commit : ${SUSFS_RESOLVED_COMMIT:0:12} (version ${SUSFS_VERSION})"
+
+    cd "$COMMON"
+
+    # Sublevel-specific Android 15 6.6.56 SUSFS context adaptations
+    if [ "$K_SUB" -le 92 ]; then
+      if ! grep -q '#include <linux/dma-buf.h>' fs/proc/base.c; then
+        sed -i '/^#include <linux\/cpufreq_times.h>$/a #include <linux/dma-buf.h>' fs/proc/base.c
+        log "[+] Added dma-buf.h context include in fs/proc/base.c (6.6.${K_SUB})"
+      fi
+    fi
+    if [ "$K_SUB" -le 57 ]; then
+      if ! grep -q '#include <linux/zswap.h>' mm/memory.c; then
+        sed -i '/^#include <linux\/sched\/sysctl.h>$/a #include <linux/zswap.h>' mm/memory.c
+        log "[+] Added zswap.h context include in mm/memory.c (6.6.${K_SUB})"
+      fi
+    fi
+
+    python3 "$REPO_ROOT/patches/susfs_restore_context.py" \
+      "$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON"
+    export COMMON_KERNEL_FOLDER="$COMMON"
+    export KSU_FOLDER="$KSUN_DIR"
+    export SUSFS_FOLDER="$SUSFS_DIR"
+    export SUSFS_PATCHES_FOLDER="$SUSFS_DIR/kernel_patches"
+    export ANDROID_VER="${GKI_FAMILY%%-*}"
+    export KERNEL_VER="${K_VER}.${K_PATCH}"
+    export SUSFS_KERNEL_BRANCH="gki-${GKI_FAMILY}"
+    bash "$BP_PATCHES_DIR/scripts/apply_susfs_kernel.sh" all
+
+    python3 "$REPO_ROOT/patches/susfs_guard_priority_helpers.py" fs/susfs.c
+    python3 "$REPO_ROOT/patches/susfs_fdinfo_fanotify_arity.py" "$COMMON"
   fi
-  SUSFS_RESOLVED_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
 
-  retry git -C "$SUSFS_DIR" fetch --depth=2 https://gitlab.com/pershoot/susfs4ksu.git \
-    "$SUSFS_COEXIST_1" "$SUSFS_COEXIST_2"
-  git -C "$SUSFS_DIR" cherry-pick "$SUSFS_COEXIST_1"
-  git -C "$SUSFS_DIR" cherry-pick "$SUSFS_COEXIST_2"
-
-  SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$SUSFS_DIR/kernel_patches/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
-  log "[+] SUSFS commit : ${SUSFS_RESOLVED_COMMIT:0:12} (version ${SUSFS_VERSION})"
-
+  # Stage C: Universal KernelSU-Next & SUSFS Phase 2 stability/memory/VFS/suspend hardening
   cd "$COMMON"
-
-  # Sublevel-specific Android 15 6.6 SUSFS context adaptations
-  if [ "$K_SUB" -le 30 ]; then
-    python3 "$REPO_ROOT/patches/susfs_fake_66_smaps.py" fs/proc/task_mmu.c apply
-  fi
-  if [ "$K_SUB" -le 92 ]; then
-    if ! grep -q '#include <linux/dma-buf.h>' fs/proc/base.c; then
-      sed -i '/^#include <linux\/cpufreq_times.h>$/a #include <linux/dma-buf.h>' fs/proc/base.c
-      log "[+] Added dma-buf.h context include in fs/proc/base.c (6.6.${K_SUB} <= 92)"
-    fi
-  fi
-  if [ "$K_SUB" -le 57 ]; then
-    if ! grep -q '#include <linux/zswap.h>' mm/memory.c; then
-      sed -i '/^#include <linux\/sched\/sysctl.h>$/a #include <linux/zswap.h>' mm/memory.c
-      log "[+] Added zswap.h context include in mm/memory.c (6.6.${K_SUB} <= 57)"
-    fi
-  fi
-
-  # Apply SUSFS via Bouteillepleine's reconciler (works for both ksun-susfs-nomount and
-  # NoMount-free ksun-susfs, drops conflicting selinuxfs.c hunks owned by pershoot KSU,
-  # and asserts all 7 SUSFS guard sites on android15-6.6).
-  python3 "$REPO_ROOT/patches/susfs_restore_context.py" \
-    "$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-${GKI_FAMILY}.patch" "$COMMON"
-  export COMMON_KERNEL_FOLDER="$COMMON"
-  export KSU_FOLDER="$KSUN_DIR"
-  export SUSFS_FOLDER="$SUSFS_DIR"
-  export SUSFS_PATCHES_FOLDER="$SUSFS_DIR/kernel_patches"
-  export ANDROID_VER="${GKI_FAMILY%%-*}"
-  export KERNEL_VER="${K_VER}.${K_PATCH}"
-  export SUSFS_KERNEL_BRANCH="gki-${GKI_FAMILY}"
-  bash "$BP_PATCHES_DIR/scripts/apply_susfs_kernel.sh" all
-
-  # Stage C: Post-SUSFS compatibility, hardening, deferred cloaks, timing equalisation & kallsyms hiding
-  python3 "$REPO_ROOT/patches/susfs_guard_priority_helpers.py" fs/susfs.c
-  python3 "$REPO_ROOT/patches/susfs_fdinfo_fanotify_arity.py" "$COMMON"
   python3 "$REPO_ROOT/patches/fix_selinux_hide.py" "$KERNEL_WS"
   python3 "$REPO_ROOT/patches/harden_kernel.py" "$COMMON" "$KSUN_DIR"
 
   if [ "$USE_NOMOUNT" = "true" ]; then
-    # Reconcile deferred _hook seqno & _ghost statfs patches post-SUSFS
     bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" seqno
     if [ -f "$COMMON/.nomount_statfs_state" ] && [ "$(cat "$COMMON/.nomount_statfs_state")" = "deferred" ]; then
       patch -p1 --fuzz=0 -d "$COMMON" < "$BP_PATCHES_DIR/common/_ghost/ghost_statfs_susfs.patch"
       printf 'applied\n' > "$COMMON/.nomount_statfs_state"
       log "[+] Applied deferred _ghost/ghost_statfs_susfs.patch cleanly post-SUSFS"
     fi
+    # Keep synthetic setprocattr credential timing equalisation scoped strictly to _hook/NoMount builds
+    python3 "$REPO_ROOT/patches/equalise_setprocattr_pershoot.py" "$KSUN_DIR" "$COMMON"
+    printf 'decided\n' > "$COMMON/.nomount_setprocattr_state"
   fi
 
-  # Apply /proc/self/attr/current timing equalisation for pershoot KernelSU-Next + SUSFS 6.6
-  python3 "$REPO_ROOT/patches/equalise_setprocattr_pershoot.py" "$KSUN_DIR" "$COMMON"
-  [ "$USE_NOMOUNT" = "true" ] && printf 'decided\n' > "$COMMON/.nomount_setprocattr_state"
-
-  # Extend compile-time /proc/kallsyms hiding (covers NoMount, _pathhide, _ghost, _hook, and hardening symbols)
-  python3 "$REPO_ROOT/patches/hide_nomount_kallsyms.py" "$COMMON"
+  if [ "$USE_SUSFS" = "true" ]; then
+    python3 "$REPO_ROOT/patches/hide_nomount_kallsyms.py" "$COMMON"
+    if grep -q 'VMA_PAD_START(' fs/proc/task_mmu.c && ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' fs/proc/task_mmu.c; then
+      sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' fs/proc/task_mmu.c
+      log "[+] Added VMA_PAD_START fallback in fs/proc/task_mmu.c"
+    fi
+    rm -f "$COMMON/50_add_susfs_in_gki-${GKI_FAMILY}.patch"
+  fi
 
   if [ "$USE_NOMOUNT" = "true" ]; then
-    # Verify all 4 NoMount/cloak families landed with zero deferred states
     bash "$BP_PATCHES_DIR/scripts/apply_nomount_stack.sh" verify
     rm -f "$COMMON/.nomount_seqno_state" "$COMMON/.nomount_setprocattr_state" "$COMMON/.nomount_statfs_state"
-    # Restore stock gki_defconfig so Kleaf's savedefconfig check passes cleanly;
-    # CONFIG_NOMOUNT=y is enabled via --defconfig_fragment=//common:nx789j_defconfig.fragment.
     git -C "$COMMON" checkout -- arch/arm64/configs/gki_defconfig
   fi
 
-  if grep -q 'VMA_PAD_START(' fs/proc/task_mmu.c && ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' fs/proc/task_mmu.c; then
-    sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' fs/proc/task_mmu.c
-    log "[+] Added VMA_PAD_START fallback in fs/proc/task_mmu.c"
-  fi
-
-  rm -f "$COMMON/50_add_susfs_in_gki-${GKI_FAMILY}.patch"
   REJ_FILES="$(find "$COMMON" "$KSUN_DIR" -name '*.rej' 2>/dev/null || true)"
   if [ -n "$REJ_FILES" ]; then
     log_err "Patch rejects detected:"
@@ -541,16 +553,22 @@ PY
     exit 1
   fi
 
-  python3 "$REPO_ROOT/patches/append_fragment.py" \
-    "$REPO_ROOT/config/ksun_susfs.fragment" \
-    --dest "$FRAG_FILE" \
-    --label ksun-susfs
-
-  if [ "$USE_NOMOUNT" = "true" ]; then
+  if [ "$VARIANT" = "ksun-only" ]; then
     python3 "$REPO_ROOT/patches/append_fragment.py" \
-      "$REPO_ROOT/config/nomount.fragment" \
+      "$REPO_ROOT/config/ksun_only.fragment" \
       --dest "$FRAG_FILE" \
-      --label nomount
+      --label ksun-only
+  else
+    python3 "$REPO_ROOT/patches/append_fragment.py" \
+      "$REPO_ROOT/config/ksun_susfs.fragment" \
+      --dest "$FRAG_FILE" \
+      --label ksun-susfs
+    if [ "$USE_NOMOUNT" = "true" ]; then
+      python3 "$REPO_ROOT/patches/append_fragment.py" \
+        "$REPO_ROOT/config/nomount.fragment" \
+        --dest "$FRAG_FILE" \
+        --label nomount
+    fi
   fi
 fi
 
@@ -601,9 +619,9 @@ if [ -f "$BUILD_CFG" ] && ! grep -q 'NX789J reproducible timestamp' "$BUILD_CFG"
 fi
 
 git -C "$COMMON" add -A
-git -C "$COMMON" diff --cached --quiet || git -C "$COMMON" commit -q -m "NX789J: Integrate ${VARIANT} (clean stamp)"
+git -C "$COMMON" diff --cached --quiet || git -C "$COMMON" commit -q -m "NX789J: Integrate ${VARIANT} on 6.6.56 (clean stamp)"
 
-# 9. Compile GKI 6.6 kernel via Google Kleaf (Clang ThinLTO)
+# 9. Compile GKI 6.6.56 kernel via Google Kleaf (Clang ThinLTO)
 log "=================================================================="
 log "[*] Compiling ${GKI_FAMILY} (${KERNEL_FULL_VER}) [${VARIANT}] for NX789J with Kleaf (ThinLTO)"
 log "=================================================================="
@@ -638,7 +656,7 @@ fi
 [ -f "$CONFIG_OUT" ] || { log_err "Built .config not found"; exit 1; }
 cp "$CONFIG_OUT" "$OUT_DIR/built.config"
 
-# 10. Post-build verification & strict zero-drift ABI gate
+# 10. Post-build verification & strict zero-drift ABI gate against 6.6.56 abi_gki_aarch64.stg
 bash "$REPO_ROOT/scripts/verify.sh" \
   --post-build \
   --kernel-ws "$KERNEL_WS" \
@@ -690,11 +708,12 @@ bash "$REPO_ROOT/scripts/package.sh" \
   printf 'OS_VERSION=%q\n' "$OS_VERSION"
   printf 'APPLIED_CVE_COUNT=%q\n' "$APPLIED_CVE_COUNT"
   printf 'SEQ_LSEEK_GUARD=%q\n' "$SEQ_LSEEK_GUARD"
+  printf 'S2IDLE_WAKE_FIX=%q\n' "$S2IDLE_WAKE_FIX"
   printf 'BUILT_UTS=%q\n' "$BUILT_UTS"
 } > "$OUT_DIR/build_metadata.env"
 
 TOTAL_SECS="$(( $(date +%s) - PIPELINE_START ))"
 log "=================================================================="
-log "[+] NX789J build & verification complete in ${TOTAL_SECS}s. Artifacts in $OUT_DIR:"
+log "[+] NX789J 6.6.56 build & verification complete in ${TOTAL_SECS}s. Artifacts in $OUT_DIR:"
 ls -lh "$OUT_DIR"
 log "=================================================================="

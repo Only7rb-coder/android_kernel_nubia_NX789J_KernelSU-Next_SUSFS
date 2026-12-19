@@ -469,9 +469,433 @@ static const struct fsnotify_ops fsnotify_ops = {
             raise SystemExit("ERROR: susfs_sdcard_monitor_fn domain check anchor not found in fs/susfs.c")
         src = src.replace(old_dom_err, new_dom_err, 1)
 
+    # 1c. Phase 2 suspend / freezable-wq / RCU / NULL-safety hardening in fs/susfs.c
+    if "NX789J_AUDIT_SUSFS_SUSPEND_FIXED" not in src:
+        # Defensive NULL checks on inode, i_mapping, and i_sb in hot VFS path
+        old_is_sus = """\tif (!inode->i_mapping) {
+\t\tSUSFS_LOGE("inode->i_mapping is NULL\\n");
+\t\treturn false;
+\t}
+
+\tif (inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {"""
+        new_is_sus = """\t/* NX789J_AUDIT_SUSFS_SUSPEND_FIXED */
+\tif (unlikely(!inode || !inode->i_mapping || !inode->i_sb)) {
+\t\treturn false;
+\t}
+
+\tif (inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {"""
+        if old_is_sus not in src:
+            raise SystemExit("ERROR: susfs_is_inode_sus_path() NULL guard anchor not found in fs/susfs.c")
+        src = src.replace(old_is_sus, new_is_sus, 1)
+
+        # Fast-path skip in susfs_run_sus_path_loop() when list empty or ksu_cred uninitialized,
+        # and guard inode->i_sb before FUSE_SUPER_MAGIC check
+        old_loop_head = """static void susfs_run_sus_path_loop(void) {
+\tstruct st_susfs_sus_path_list *cursor = NULL;
+\tstruct path path;
+\tstruct inode *inode;
+\tstruct fuse_inode *fi = NULL;
+\tconst struct cred *saved = override_creds(ksu_cred);
+\tint srcu_idx = srcu_read_lock(&susfs_srcu_sus_path_loop);"""
+        new_loop_head = """static void susfs_run_sus_path_loop(void) {
+\tstruct st_susfs_sus_path_list *cursor = NULL;
+\tstruct path path;
+\tstruct inode *inode;
+\tstruct fuse_inode *fi = NULL;
+\tconst struct cred *saved;
+\tint srcu_idx;
+
+\tif (list_empty(&LH_SUS_PATH_LOOP) || unlikely(!ksu_cred))
+\t\treturn;
+
+\tsaved = override_creds(ksu_cred);
+\tsrcu_idx = srcu_read_lock(&susfs_srcu_sus_path_loop);"""
+        if old_loop_head not in src:
+            raise SystemExit("ERROR: susfs_run_sus_path_loop() header anchor not found in fs/susfs.c")
+        src = src.replace(old_loop_head, new_loop_head, 1)
+
+        src = src.replace(
+            "\t\t\tif (!inode || !inode->i_mapping) {\n"
+            "\t\t\t\tSUSFS_LOGE(\"inode || inode->i_mapping is NULL\\n\");",
+            "\t\t\tif (!inode || !inode->i_mapping || !inode->i_sb) {\n"
+            "\t\t\t\tSUSFS_LOGE(\"inode || inode->i_mapping || inode->i_sb is NULL\\n\");",
+            1,
+        )
+
+        # Use passive FS_OPEN instead of synchronous FS_OPEN_PERM permission-event hook
+        # on /data/media/0 and run sdcard cleanup on system_freezable_wq so static_branch_disable()
+        # (cpus_read_lock + stop_machine) never races with s2idle suspend / CPU hotplug.
+        old_mask = ".mask = (FS_EVENT_ON_CHILD | FS_ISDIR | FS_OPEN_PERM)"
+        new_mask = ".mask = (FS_EVENT_ON_CHILD | FS_ISDIR | FS_OPEN)"
+        if old_mask in src:
+            src = src.replace(old_mask, new_mask, 1)
+
+        old_qdw = "queue_delayed_work(system_unbound_wq, &sdcard_cleanup_dwork, 5 * HZ);"
+        new_qdw = "queue_delayed_work(system_freezable_wq, &sdcard_cleanup_dwork, 5 * HZ);"
+        if old_qdw not in src:
+            raise SystemExit("ERROR: sdcard_cleanup_dwork queue_delayed_work anchor not found in fs/susfs.c")
+        src = src.replace(old_qdw, new_qdw, 1)
+
+        # Eliminate redundant blocking synchronize_rcu() before kfree_rcu(old_bitmap, rcu)
+        # and guard NULL old_bitmap on first filter installation.
+        old_rcu_free = "\tsynchronize_rcu();\n\tkfree_rcu(old_bitmap, rcu);"
+        new_rcu_free = "\tif (old_bitmap)\n\t\tkfree_rcu(old_bitmap, rcu);"
+        n_rcu = src.count(old_rcu_free)
+        if n_rcu > 0:
+            src = src.replace(old_rcu_free, new_rcu_free)
+            print(f"[+] Replaced {n_rcu} redundant synchronize_rcu()+kfree_rcu(old_bitmap) site(s) in fs/susfs.c")
+
     with open(susfs_c, "w", encoding="utf-8") as fh:
         fh.write(src)
-    print("[+] Hardened fs/susfs.c (fsnotify lifetime, .bss sizing, AVD cap/GFP, uts_sem, bootconfig mutex, kpath zeroing)")
+    print("[+] Hardened fs/susfs.c (fsnotify/freezable-wq, passive FS_OPEN, .bss sizing, AVD cap/GFP, uts_sem, bootconfig mutex, RCU/NULL guards)")
+
+    # Parenthesize SUSFS inode test macros in include/linux/susfs_def.h
+    susfs_def_h = os.path.join(common_dir, "include", "linux", "susfs_def.h")
+    if os.path.isfile(susfs_def_h):
+        dh = open(susfs_def_h, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_SUSFS_DEF_PAREN" not in dh:
+            old_macros = """#define SUSFS_IS_INODE_SUS_MAP(inode) \\
+\t\tinode && inode->i_mapping && \\
+\t\tunlikely(test_bit(AS_FLAGS_SUS_MAP, &inode->i_mapping->flags)) && \\
+\t\tsusfs_is_current_proc_umounted_app()
+
+#define SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode) \\
+\t\tinode && inode->i_mapping && \\
+\t\tunlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags))
+
+#define SUSFS_IS_INODE_OPEN_REDIRECT(inode) \\
+\t\tinode && inode->i_mapping && \\
+\t\tunlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags)) && \\
+\t\tsusfs_is_current_proc_umounted_app()"""
+            new_macros = """/* NX789J_AUDIT_SUSFS_DEF_PAREN */
+#define SUSFS_IS_INODE_SUS_MAP(inode) \\
+\t\t((inode) && (inode)->i_mapping && \\
+\t\tunlikely(test_bit(AS_FLAGS_SUS_MAP, &(inode)->i_mapping->flags)) && \\
+\t\tsusfs_is_current_proc_umounted_app())
+
+#define SUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(inode) \\
+\t\t((inode) && (inode)->i_mapping && \\
+\t\tunlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &(inode)->i_mapping->flags)))
+
+#define SUSFS_IS_INODE_OPEN_REDIRECT(inode) \\
+\t\t((inode) && (inode)->i_mapping && \\
+\t\tunlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &(inode)->i_mapping->flags)) && \\
+\t\tsusfs_is_current_proc_umounted_app())"""
+            if old_macros in dh:
+                dh = dh.replace(old_macros, new_macros, 1)
+                with open(susfs_def_h, "w", encoding="utf-8") as fh:
+                    fh.write(dh)
+                print("[+] Parenthesized SUSFS inode test macros in include/linux/susfs_def.h")
+
+
+def patch_susfs_vfs_hardening(common_dir: str) -> None:
+    """Fix critical VFS / RCU / NULL-deref / refcount / readdir-lock bugs introduced by
+    SUSFS v2.4.0 across fs/namei.c, fs/open.c, fs/readdir.c, mm/memory.c, fs/namespace.c,
+    and security/selinux/hooks.c (only runs when SUSFS hooks are present)."""
+    if not os.path.isfile(os.path.join(common_dir, "fs", "susfs.c")):
+        print("[*] fs/susfs.c absent (ksun-only or vanilla); skipping SUSFS VFS hook hardening")
+        return
+
+    # 1. fs/open.c::do_faccessat() — prevent putname(ERR_PTR) kernel panic when getname_flags fails
+    open_c = os.path.join(common_dir, "fs", "open.c")
+    if os.path.isfile(open_c):
+        src = open(open_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_OPEN_FACCESSAT_FIXED" not in src and "ksu_handle_faccessat(&dfd, &fname" in src:
+            old_fa = """#ifdef CONFIG_KSU_SUSFS
+\tfname = getname_flags(filename, lookup_flags, NULL);
+
+\tif (likely(susfs_is_current_proc_no_su()))
+\t\tgoto orig_flow;
+
+\tif (static_branch_likely(&ksu_su_compat_enabled)) {
+\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+\t\t\tksu_handle_faccessat(&dfd, &fname, &mode, NULL);
+\t}
+
+orig_flow:
+\tres = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
+\tputname(fname);
+#else"""
+            new_fa = """#ifdef CONFIG_KSU_SUSFS
+\t/* NX789J_AUDIT_OPEN_FACCESSAT_FIXED */
+\tfname = getname_flags(filename, lookup_flags, NULL);
+\tif (IS_ERR(fname)) {
+\t\tres = PTR_ERR(fname);
+\t\tgoto out;
+\t}
+
+\tif (likely(susfs_is_current_proc_no_su()))
+\t\tgoto orig_flow;
+
+\tif (static_branch_likely(&ksu_su_compat_enabled)) {
+\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+\t\t\tksu_handle_faccessat(&dfd, &fname, &mode, NULL);
+\t}
+
+orig_flow:
+\tif (IS_ERR(fname)) {
+\t\tres = PTR_ERR(fname);
+\t\tgoto out;
+\t}
+\tres = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
+\tputname(fname);
+#else"""
+            if old_fa not in src:
+                raise SystemExit("ERROR: Expected SUSFS do_faccessat() block not found in fs/open.c")
+            src = src.replace(old_fa, new_fa, 1)
+            with open(open_c, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            print("[+] Fixed IS_ERR(fname) -> putname(ERR_PTR) panic in fs/open.c::do_faccessat()")
+
+    # 2. fs/namei.c — eliminate illegal d_lookup_done() under LOOKUP_RCU, snapshot d_inode with
+    #    READ_ONCE() to close RCU TOCTOU NULL derefs, and NULL-guard path.dentry in OPEN_REDIRECT
+    namei_c = os.path.join(common_dir, "fs", "namei.c")
+    if os.path.isfile(namei_c):
+        src = open(namei_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_NAMEI_RCU_FIXED" not in src and "susfs_is_inode_sus_path" in src:
+            # 2a. lookup_fast LOOKUP_RCU: remove illegal d_lookup_done() under RCU & use READ_ONCE
+            old_rcu_fast = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\t\tif (is_nd_state_lookup_last_and_open_last && dentry && !IS_ERR(dentry) && dentry->d_inode &&
+\t\t\tsusfs_is_inode_sus_path(dentry->d_inode))
+\t\t{
+\t\t\tif (d_in_lookup(dentry))
+\t\t\t\td_lookup_done(dentry);
+\t\t\t// no dput() here, __d_lookup_rcu() does not take the dentry->d_lockref.count
+\t\t\tdentry = NULL;
+\t\t}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH"""
+            new_rcu_fast = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\t\t/* NX789J_AUDIT_NAMEI_RCU_FIXED */
+\t\tif (is_nd_state_lookup_last_and_open_last && dentry && !IS_ERR(dentry)) {
+\t\t\tstruct inode *sus_inode = READ_ONCE(dentry->d_inode);
+\t\t\tif (sus_inode && susfs_is_inode_sus_path(sus_inode)) {
+\t\t\t\t/* Never call d_lookup_done() or dput() under LOOKUP_RCU without a refcount */
+\t\t\t\tdentry = NULL;
+\t\t\t}
+\t\t}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH"""
+            if old_rcu_fast not in src:
+                raise SystemExit("ERROR: Expected LOOKUP_RCU SUSFS block not found in fs/namei.c::lookup_fast()")
+            src = src.replace(old_rcu_fast, new_rcu_fast, 1)
+
+            # 2b. link_path_walk: guard dentry != NULL and READ_ONCE(dentry->d_inode) under RCU
+            old_lpw = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\t\tstruct dentry *dentry = nd->path.dentry;
+
+\t\tif (dentry->d_inode && susfs_is_inode_sus_path(dentry->d_inode)) {
+\t\t\t// - No need to dput() here
+\t\t\t// - return -ENOENT here since it is walking the sub path of sus path
+\t\t\treturn -ENOENT;
+\t\t}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH"""
+            new_lpw = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\t\tstruct dentry *dentry = nd->path.dentry;
+\t\tstruct inode *sus_inode = dentry ? READ_ONCE(dentry->d_inode) : NULL;
+
+\t\tif (sus_inode && susfs_is_inode_sus_path(sus_inode)) {
+\t\t\t// - No need to dput() here
+\t\t\t// - return -ENOENT here since it is walking the sub path of sus path
+\t\t\treturn -ENOENT;
+\t\t}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH"""
+            if old_lpw not in src:
+                raise SystemExit("ERROR: Expected link_path_walk() SUSFS block not found in fs/namei.c")
+            src = src.replace(old_lpw, new_lpw, 1)
+
+            # 2c. lookup_dcache: READ_ONCE(dentry->d_inode)
+            old_ldc = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\tif (dentry && !IS_ERR(dentry) && dentry->d_inode && susfs_is_inode_sus_path(dentry->d_inode)) {
+\t\tif (d_in_lookup(dentry))
+\t\t\td_lookup_done(dentry);
+\t\tdput(dentry);
+\t\treturn NULL;
+\t}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH"""
+            new_ldc = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\tif (dentry && !IS_ERR(dentry)) {
+\t\tstruct inode *sus_inode = READ_ONCE(dentry->d_inode);
+\t\tif (sus_inode && susfs_is_inode_sus_path(sus_inode)) {
+\t\t\tif (d_in_lookup(dentry))
+\t\t\t\td_lookup_done(dentry);
+\t\t\tdput(dentry);
+\t\t\treturn NULL;
+\t\t}
+\t}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH"""
+            if old_ldc not in src:
+                raise SystemExit("ERROR: Expected lookup_dcache() SUSFS block not found in fs/namei.c")
+            src = src.replace(old_ldc, new_ldc, 1)
+
+            # 2d. OPEN_REDIRECT sites (do_tmpfile, do_o_path, path_openat): guard path.dentry != NULL
+            src = src.replace(
+                "\tif ((likely(!error) && !is_nd_state_root_preset) &&\n"
+                "\t\tSUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(path.dentry->d_inode))",
+                "\tif ((likely(!error) && !is_nd_state_root_preset && path.dentry) &&\n"
+                "\t\tSUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(path.dentry->d_inode))",
+                1,
+            )
+            src = src.replace(
+                "\t\tif (!is_nd_state_root_preset &&\n"
+                "\t\t\tSUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(path.dentry->d_inode))",
+                "\t\tif (!is_nd_state_root_preset && path.dentry &&\n"
+                "\t\t\tSUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(path.dentry->d_inode))",
+                1,
+            )
+            src = src.replace(
+                "\t\tif (!error && !is_nd_state_root_preset &&\n"
+                "\t\t\tSUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(nd->path.dentry->d_inode))",
+                "\t\tif (!error && !is_nd_state_root_preset && nd->path.dentry &&\n"
+                "\t\t\tSUSFS_IS_INODE_OPEN_REDIRECT_WITHOUT_UID_CHECK(nd->path.dentry->d_inode))",
+                1,
+            )
+
+            with open(namei_c, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            print("[+] Hardened fs/namei.c (removed RCU d_lookup_done, added READ_ONCE(d_inode) & OPEN_REDIRECT NULL guards)")
+
+    # 3. fs/readdir.c — skip ilookup()/iput() completely for root/system/vendor daemons (uid < 10000)
+    #    to eliminate inode_hash_lock contention & synchronous evict_inode() inside iterate_dir()
+    readdir_c = os.path.join(common_dir, "fs", "readdir.c")
+    if os.path.isfile(readdir_c):
+        src = open(readdir_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_READDIR_UID_FASTPATH" not in src and "ilookup(buf->sb, ino)" in src:
+            old_rd = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\tinode = ilookup(buf->sb, ino);"""
+            new_rd = """#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+\t/* NX789J_AUDIT_READDIR_UID_FASTPATH */
+\tif (likely(!susfs_is_current_app_uid()) || unlikely(!buf->sb))
+\t\tgoto orig_flow;
+\tinode = ilookup(buf->sb, ino);"""
+            n_rd = src.count(old_rd)
+            if n_rd < 5:
+                raise SystemExit(f"ERROR: Expected 5 ilookup(buf->sb, ino) sites in fs/readdir.c, found {n_rd}")
+            src = src.replace(old_rd, new_rd)
+            with open(readdir_c, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            print(f"[+] Added app-UID fast-path before ilookup()/iput() at {n_rd} site(s) in fs/readdir.c")
+
+    # 4. mm/memory.c::__access_remote_vm() — fix dead pre-GUP vma check (move post-GUP + put_page)
+    mem_c = os.path.join(common_dir, "mm", "memory.c")
+    if os.path.isfile(mem_c):
+        src = open(mem_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_MM_ACCESS_REMOTE_VM_FIXED" not in src and "SUSFS_IS_INODE_SUS_MAP" in src:
+            old_mm = """#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+\t\tstruct page *page = NULL;
+
+\t\tif (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+\t\t\tbreak;
+\t\t
+\t\tpage = get_user_page_vma_remote(mm, addr,
+\t\t\t\t\t\t\t     gup_flags, &vma);
+#else"""
+            new_mm = """#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+\t\t/* NX789J_AUDIT_MM_ACCESS_REMOTE_VM_FIXED */
+\t\tstruct page *page = get_user_page_vma_remote(mm, addr,
+\t\t\t\t\t\t\t     gup_flags, &vma);
+\t\tif (!IS_ERR_OR_NULL(page) && vma && vma->vm_file &&
+\t\t    SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {
+\t\t\tput_page(page);
+\t\t\tbreak;
+\t\t}
+#else"""
+            if old_mm not in src:
+                # Tolerate minor trailing whitespace variation on blank line
+                old_mm_alt = old_mm.replace("\n\t\t\n", "\n\n")
+                if old_mm_alt in src:
+                    old_mm = old_mm_alt
+                else:
+                    raise SystemExit("ERROR: Expected SUS_MAP block not found in mm/memory.c::__access_remote_vm()")
+            src = src.replace(old_mm, new_mm, 1)
+            with open(mem_c, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            print("[+] Fixed post-GUP vma check + put_page() in mm/memory.c::__access_remote_vm()")
+
+    # 5. fs/namespace.c::susfs_get_non_sus_vfsmnt_from_vfsmnt() — fix refcount underflow on fallback return
+    ns_c = os.path.join(common_dir, "fs", "namespace.c")
+    if os.path.isfile(ns_c):
+        src = open(ns_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_NS_VFSMNT_REF_FIXED" not in src and "susfs_get_non_sus_vfsmnt_from_vfsmnt" in src:
+            old_ns = """\tif (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
+\t\tmntput(&mnt->mnt);
+\t\tunlock_mount_hash();
+\t\treturn vfsmnt;
+\t}"""
+            new_ns = """\t/* NX789J_AUDIT_NS_VFSMNT_REF_FIXED */
+\tif (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
+\t\tmntput(&mnt->mnt);
+\t\tmntget(vfsmnt);
+\t\tif (vfsmnt->mnt_root && !IS_ERR(vfsmnt->mnt_root))
+\t\t\tdget(vfsmnt->mnt_root);
+\t\tunlock_mount_hash();
+\t\treturn vfsmnt;
+\t}"""
+            if old_ns not in src:
+                raise SystemExit("ERROR: Expected fallback block in fs/namespace.c::susfs_get_non_sus_vfsmnt_from_vfsmnt()")
+            src = src.replace(old_ns, new_ns, 1)
+            with open(ns_c, "w", encoding="utf-8") as fh:
+                fh.write(src)
+            print("[+] Fixed vfsmnt/mnt_root refcount balance in fs/namespace.c::susfs_get_non_sus_vfsmnt_from_vfsmnt()")
+
+    # 6. security/selinux/hooks.c::susfs_selinux_inode_setxattr() — prevent str[size - 1] underflow when size == 0
+    hooks_c = os.path.join(common_dir, "security", "selinux", "hooks.c")
+    if os.path.isfile(hooks_c):
+        src = open(hooks_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_SELINUX_SETXATTR_SIZE_FIXED" not in src and "susfs_selinux_inode_setxattr" in src:
+            old_sx = """\t\t\tif (value) {
+\t\t\t\tconst char *str = value;
+
+\t\t\t\tif (str[size - 1] == '\\0')"""
+            new_sx = """\t\t\t/* NX789J_AUDIT_SELINUX_SETXATTR_SIZE_FIXED */
+\t\t\tif (value && size) {
+\t\t\t\tconst char *str = value;
+
+\t\t\t\tif (str[size - 1] == '\\0')"""
+            # Replace inside susfs_selinux_inode_setxattr (or both if identical)
+            if old_sx in src:
+                src = src.replace(old_sx, new_sx)
+                with open(hooks_c, "w", encoding="utf-8") as fh:
+                    fh.write(src)
+                print("[+] Guarded size == 0 underflow in security/selinux/hooks.c setxattr audit path")
+
+
+def patch_ksun_suspend_and_selinux(ksun_dir: str) -> None:
+    """Move susfs_extra_works off non-freezable system_wq onto system_freezable_wq so
+    kern_path() never stalls in D-state against frozen FUSE daemons during s2idle/suspend,
+    and NULL-guard backup_sepolicy in selinux_hide.c::my_setprocattr()."""
+    for rel in ("kernel/hook/setuid_hook.c", "kernel/supercall/dispatch.c"):
+        path = os.path.join(ksun_dir, rel)
+        if not os.path.isfile(path):
+            continue
+        src = open(path, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_FREEZABLE_SUSFS_WQ" in src:
+            continue
+        if "schedule_work(&susfs_extra_works);" not in src:
+            continue
+        count = src.count("schedule_work(&susfs_extra_works);")
+        src = src.replace(
+            "schedule_work(&susfs_extra_works);",
+            "/* NX789J_AUDIT_FREEZABLE_SUSFS_WQ */ queue_work(system_freezable_wq, &susfs_extra_works);",
+        )
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(src)
+        print(f"[+] Switched {count} schedule_work(&susfs_extra_works) site(s) to system_freezable_wq in {rel}")
+
+    sh_c = os.path.join(ksun_dir, "kernel", "feature", "selinux_hide.c")
+    if os.path.isfile(sh_c):
+        src = open(sh_c, "r", encoding="utf-8").read()
+        if "NX789J_AUDIT_SELINUX_HIDE_NULL_GUARD" not in src:
+            old_sp = """        if (error == -EAGAIN) {
+            // stale type mark, use the dual parse
+            error2 = __security_context_to_sid_with_policy(backup_sepolicy,"""
+            new_sp = """        /* NX789J_AUDIT_SELINUX_HIDE_NULL_GUARD */
+        if (error == -EAGAIN && backup_sepolicy) {
+            // stale type mark, use the dual parse
+            error2 = __security_context_to_sid_with_policy(backup_sepolicy,"""
+            if old_sp in src:
+                src = src.replace(old_sp, new_sp, 1)
+                with open(sh_c, "w", encoding="utf-8") as fh:
+                    fh.write(src)
+                print("[+] Added backup_sepolicy NULL guard in kernel/feature/selinux_hide.c::my_setprocattr()")
 
 
 def patch_ksun_supercall(ksun_dir: str) -> None:
@@ -1612,9 +2036,11 @@ def main() -> None:
         sys.exit(f"Usage: {sys.argv[0]} <kernel_common_dir> <kernelsu_next_dir>")
     common_dir, ksun_dir = sys.argv[1], sys.argv[2]
     patch_susfs(common_dir)
+    patch_susfs_vfs_hardening(common_dir)
     patch_ksun_supercall(ksun_dir)
     patch_ksun_app_profile(ksun_dir)
     patch_ksun_seccomp_preserve(ksun_dir)
+    patch_ksun_suspend_and_selinux(ksun_dir)
     patch_selinux_dirty_edges(common_dir)
     patch_pathhide_rcu(common_dir)
     patch_ghost_rcu(common_dir)

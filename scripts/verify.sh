@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Static repository validator and post-build kernel/ABI verification suite for NX789J (android15-6.6).
+# Static repository validator and post-build kernel/ABI verification suite for NX789J (android15-6.6 / 6.6.56).
 set -euo pipefail
 
 log()     { printf '[%s] %s\n' "$(date -u '+%H:%M:%S UTC')" "$*"; }
@@ -12,14 +12,14 @@ KERNEL_WS=""
 IMAGE_PATH=""
 CONFIG_OUT=""
 FRAG_FILE=""
-VARIANT="ksun-susfs-nomount"
+VARIANT="ksun-susfs"
 OUT_DIR=""
 
 usage() {
   cat <<'EOF'
 Usage:
   scripts/verify.sh --static
-  scripts/verify.sh --post-build --kernel-ws <dir> --image <Image> --config <.config> --fragment <frag> --variant <ksun-susfs-nomount|ksun-susfs|vanilla> --out-dir <dir>
+  scripts/verify.sh --post-build --kernel-ws <dir> --image <Image> --config <.config> --fragment <frag> --variant <ksun-susfs|ksun-only|ksun-susfs-nomount|vanilla> --out-dir <dir>
 EOF
 }
 
@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 run_static() {
-  log "[*] Running NX789J static verification..."
+  log "[*] Running NX789J static verification (6.6.56 locked baseline)..."
   python3 - "$REPO_ROOT/config/targets.json" "$REPO_ROOT/.github/workflows/build.yml" "$REPO_ROOT" <<'PY'
 import json
 import re
@@ -56,6 +56,14 @@ assert cfg["device"]["page_size"] == "4k", "Expected 4k page size"
 assert cfg["device"]["boot_header_version"] == 4, "Expected boot header v4"
 assert cfg["device"]["boot_partition_size"] == 100663296, "Expected 96 MiB boot partition"
 
+# Strictly enforce locked stock 6.6.56 (2024-11 / android15-6.6-2024-11_r7) baseline
+assert cfg["default_target"] == "2024-11", f"Expected default_target == 2024-11, got {cfg['default_target']}"
+assert cfg["default_variant"] == "ksun-susfs", f"Expected default_variant == ksun-susfs, got {cfg['default_variant']}"
+targets = cfg.get("targets", [])
+assert len(targets) == 1 and targets[0]["date"] == "2024-11", "targets must be locked strictly to 2024-11 (6.6.56)"
+assert targets[0]["sublevel"] == "56", "Expected exact sublevel 56"
+assert targets[0]["aosp_tag"] == "android15-6.6-2024-11_r7", "Expected tag android15-6.6-2024-11_r7"
+
 sha40 = re.compile(r"^[0-9a-f]{40}$")
 pins = cfg.get("pinned_components", {})
 for comp in ("ksu", "susfs", "nomount", "bp_patches", "anykernel3"):
@@ -65,7 +73,7 @@ for c in pins["susfs"].get("coexistence_commits", []):
     assert sha40.match(c), f"Invalid coexistence commit SHA: {c}"
 
 variants = cfg.get("variants", {})
-for v in ("ksun-susfs-nomount", "ksun-susfs", "vanilla"):
+for v in ("ksun-susfs", "ksun-only", "ksun-susfs-nomount", "vanilla"):
     assert v in variants, f"Missing variant definition: {v}"
     for frag in variants[v]["fragments"]:
         assert (repo_root / frag).is_file(), f"Variant {v} references missing fragment: {frag}"
@@ -87,9 +95,8 @@ for frag_path in sorted((repo_root / "config").glob("*.fragment")):
 
 # Check targets.json <-> GitHub Actions workflow target parity
 wf_text = wf_path.read_text(encoding="utf-8")
-target_dates = [t["date"] for t in cfg.get("targets", [])]
-for d in target_dates:
-    assert f'"{d}"' in wf_text, f"Target '{d}' from config/targets.json missing in .github/workflows/build.yml"
+assert '"2024-11"' in wf_text, "Target '2024-11' missing in .github/workflows/build.yml"
+assert '"2025-07"' not in wf_text, "Mismatched 2025-07 (6.6.92) target must NOT be offered in .github/workflows/build.yml"
 
 try:
     import yaml  # type: ignore
@@ -98,7 +105,7 @@ try:
 except ImportError:
     yaml_status = "PyYAML not installed (skipped YAML parse)"
 
-print(f"[+] config/targets.json, Kconfig fragments, pinned SHAs, and CI parity validated ({yaml_status})")
+print(f"[+] config/targets.json (6.6.56 locked), Kconfig fragments, pinned SHAs, and CI parity validated ({yaml_status})")
 PY
 
   for shf in "$REPO_ROOT"/scripts/*.sh "$REPO_ROOT"/anykernel3/anykernel.sh; do
@@ -115,6 +122,7 @@ PY
     "$REPO_ROOT/LICENSE" \
     "$REPO_ROOT/THIRD_PARTY_NOTICES.md" \
     "$REPO_ROOT/config/nx789j_gki.fragment" \
+    "$REPO_ROOT/config/ksun_only.fragment" \
     "$REPO_ROOT/config/ksun_susfs.fragment" \
     "$REPO_ROOT/config/nomount.fragment" \
     "$REPO_ROOT/anykernel3/tools/ak3-core.sh" \
@@ -147,13 +155,15 @@ run_post_build() {
   [ -n "$KERNEL_WS" ] || { log_err "--kernel-ws required"; exit 2; }
   [ -n "$OUT_DIR" ] || { log_err "--out-dir required"; exit 2; }
 
-  # 1. Verify ARM64 Linux Image magic ('ARMd' at offset 56)
+  # 1. Verify ARM64 Linux Image magic ('ARMd' at offset 56) & exact 6.6.56 banner
   python3 - "$IMAGE_PATH" <<'PY'
 import sys
-data = open(sys.argv[1], "rb").read(64)
+data = open(sys.argv[1], "rb").read()
 if len(data) < 64 or data[56:60] != b"ARMd":
     sys.exit("ERROR: Built Image failed ARM64 Linux header magic check (expected 'ARMd' at offset 56)")
-print("[+] ARM64 Linux Image magic (ARMd) verified")
+if b"Linux version 6.6.56-" not in data:
+    sys.exit("ERROR: Built Image does not contain exact stock banner 'Linux version 6.6.56-'!")
+print("[+] ARM64 Linux Image magic (ARMd) and exact 6.6.56 kernel version verified")
 PY
 
   # 2. Verify 4K page size, ThinLTO, BBR & fragment options
@@ -166,7 +176,25 @@ PY
 
   # 3. Variant-specific Kconfig & source assertions
   case "$VARIANT" in
-    ksun-susfs-nomount|ksun-susfs)
+    ksun-only)
+      grep -qx 'CONFIG_KSU=y' "$CONFIG_OUT" || { log_err "CONFIG_KSU=y missing from .config"; exit 1; }
+      grep -qx 'CONFIG_KPROBES=y' "$CONFIG_OUT" || { log_err "CONFIG_KPROBES=y required for ksun-only mode"; exit 1; }
+      grep -qx '# CONFIG_KSU_DEBUG is not set' "$CONFIG_OUT" || { log_err "CONFIG_KSU_DEBUG should be disabled in release builds!"; exit 1; }
+      grep -qx '# CONFIG_KSU_SAMSUNG_RKP is not set' "$CONFIG_OUT" || { log_err "Dead CONFIG_KSU_SAMSUNG_RKP enabled on SM8750!"; exit 1; }
+      grep -qx '# CONFIG_KSU_SAMSUNG_DEFEX is not set' "$CONFIG_OUT" || { log_err "Dead CONFIG_KSU_SAMSUNG_DEFEX enabled on SM8750!"; exit 1; }
+      for forbidden in CONFIG_KSU_SUSFS CONFIG_NOMOUNT; do
+        if grep -qx "${forbidden}=y" "$CONFIG_OUT"; then
+          log_err "${forbidden}=y must NOT be set in ksun-only variant!"
+          exit 1
+        fi
+      done
+      if [ -f "$KERNEL_WS/common/fs/susfs.c" ] || [ -f "$KERNEL_WS/common/fs/nomount.c" ]; then
+        log_err "SUSFS or NoMount source file present in ksun-only tree!"
+        exit 1
+      fi
+      log "[+] Verified pure ksun-only .config (CONFIG_KSU=y, Kprobes/LSM hooks, zero SUSFS/NoMount VFS hooks)"
+      ;;
+    ksun-susfs|ksun-susfs-nomount)
       grep -qx 'CONFIG_KSU=y' "$CONFIG_OUT" || { log_err "CONFIG_KSU=y missing from .config"; exit 1; }
       grep -qx '# CONFIG_KSU_DEBUG is not set' "$CONFIG_OUT" || { log_err "CONFIG_KSU_DEBUG should be disabled in release builds!"; exit 1; }
       grep -qx 'CONFIG_KSU_SUSFS=y' "$CONFIG_OUT" || { log_err "CONFIG_KSU_SUSFS=y missing from .config"; exit 1; }
@@ -176,6 +204,20 @@ PY
       grep -qx '# CONFIG_KSU_SAMSUNG_RKP is not set' "$CONFIG_OUT" || { log_err "Dead CONFIG_KSU_SAMSUNG_RKP enabled on SM8750!"; exit 1; }
       grep -qx '# CONFIG_KSU_SAMSUNG_DEFEX is not set' "$CONFIG_OUT" || { log_err "Dead CONFIG_KSU_SAMSUNG_DEFEX enabled on SM8750!"; exit 1; }
       grep -qx '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set' "$CONFIG_OUT" || { log_err "CONFIG_KSU_SUSFS_ENABLE_LOG should be disabled in release builds!"; exit 1; }
+
+      # Verify Phase 2 hardening markers landed in common/
+      for pair in \
+        "fs/susfs.c:NX789J_AUDIT_SUSFS_SUSPEND_FIXED" \
+        "fs/open.c:NX789J_AUDIT_OPEN_FACCESSAT_FIXED" \
+        "fs/namei.c:NX789J_AUDIT_NAMEI_RCU_FIXED" \
+        "fs/readdir.c:NX789J_AUDIT_READDIR_UID_FASTPATH" \
+        "mm/memory.c:NX789J_AUDIT_MM_ACCESS_REMOTE_VM_FIXED" \
+        "fs/namespace.c:NX789J_AUDIT_NS_VFSMNT_REF_FIXED"; do
+        f="${pair%%:*}"
+        m="${pair##*:}"
+        grep -q "$m" "$KERNEL_WS/common/$f" || { log_err "Phase 2 hardening marker $m missing in $f!"; exit 1; }
+      done
+      log "[+] Verified all 6 Phase 2 SUSFS/VFS/suspend hardening markers in common/"
 
       if [ "$VARIANT" = "ksun-susfs-nomount" ]; then
         grep -qx 'CONFIG_NOMOUNT=y' "$CONFIG_OUT" || { log_err "CONFIG_NOMOUNT=y missing from .config"; exit 1; }
@@ -188,7 +230,7 @@ PY
           log_err "CONFIG_NOMOUNT=y must NOT be set in NoMount-free ksun-susfs variant!"
           exit 1
         fi
-        log "[+] Verified CONFIG_KSU=y, CONFIG_KSU_SUSFS=y (NoMount-free ksun-susfs variant)"
+        log "[+] Verified CONFIG_KSU=y, CONFIG_KSU_SUSFS=y (NoMount-free recommended daily driver)"
       fi
 
       SUSFS_STRINGS="$(grep -ac susfs "$IMAGE_PATH" || true)"
@@ -201,7 +243,7 @@ PY
           exit 1
         fi
       done
-      log "[+] Verified pure Vanilla GKI .config (no KSU/SUSFS/NoMount)"
+      log "[+] Verified pure Vanilla GKI 6.6.56 .config (no KSU/SUSFS/NoMount)"
       ;;
     *)
       log_err "Unsupported variant: $VARIANT"
@@ -209,7 +251,7 @@ PY
       ;;
   esac
 
-  # 4. Strict zero-drift KMI/ABI verification gate
+  # 4. Strict zero-drift KMI/ABI verification gate against 6.6.56 android/abi_gki_aarch64.stg
   bash "$REPO_ROOT/scripts/abi_gate.sh" "$KERNEL_WS" "$OUT_DIR/build-reports"
   log "[+] Post-build verification PASSED"
 }

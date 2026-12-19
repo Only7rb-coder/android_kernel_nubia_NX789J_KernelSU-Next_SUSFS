@@ -61,7 +61,7 @@ def patch_ksu_selinux_hide(ksu_dir: str) -> None:
                 if (probe_colons < 3 || !((str[0] >= 'a' && str[0] <= 'z') ||
                                           (str[0] >= 'A' && str[0] <= 'Z') ||
                                           (str[0] >= '0' && str[0] <= '9')))
-                    for (probe_i = 0; probe_i < 2; probe_i++)
+                    for (probe_i = 0; backup_sepolicy && probe_i < 2; probe_i++)
                         __security_context_to_sid_with_policy(backup_sepolicy, ksu_probe_ctx,
                                                               sizeof(ksu_probe_ctx) - 1, &probe_tmp_sid, SECSID_NULL,
                                                               GFP_KERNEL, &probe_sid, &probe_rc);
@@ -78,13 +78,37 @@ def patch_ksu_selinux_hide(ksu_dir: str) -> None:
         u32 probe_sid = 0, probe_tmp_sid = 0;
         int probe_rc = 0, probe_i;
 
-        for (probe_i = 0; probe_i < 2; probe_i++)
+        for (probe_i = 0; backup_sepolicy && probe_i < 2; probe_i++)
             __security_context_to_sid_with_policy(backup_sepolicy, ksu_probe_ctx, sizeof(ksu_probe_ctx) - 1,
                                                   &probe_tmp_sid, SECSID_NULL, GFP_KERNEL, &probe_sid, &probe_rc);
     }
 
     new = prepare_creds();"""
 
+    old_block_guarded = old_block.replace(
+        "if (error == -EAGAIN) {",
+        "if (error == -EAGAIN && backup_sepolicy) {",
+        1,
+    )
+    old_block_guarded_comment = old_block.replace(
+        "        if (error == -EAGAIN) {",
+        "        /* NX789J_AUDIT_SELINUX_HIDE_NULL_GUARD */\n        if (error == -EAGAIN && backup_sepolicy) {",
+        1,
+    )
+    if old_block_guarded_comment in src:
+        old_block = old_block_guarded_comment
+        new_block = new_block.replace(
+            "        if (error == -EAGAIN) {",
+            "        /* NX789J_AUDIT_SELINUX_HIDE_NULL_GUARD */\n        if (error == -EAGAIN && backup_sepolicy) {",
+            1,
+        )
+    elif old_block_guarded in src:
+        old_block = old_block_guarded
+        new_block = new_block.replace(
+            "if (error == -EAGAIN) {",
+            "if (error == -EAGAIN && backup_sepolicy) {",
+            1,
+        )
     if old_block not in src:
         raise SystemExit(
             f"ERROR: Expected my_setprocattr() dual-parse block not found in {target}"

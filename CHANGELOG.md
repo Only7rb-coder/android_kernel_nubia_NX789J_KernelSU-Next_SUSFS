@@ -2,6 +2,38 @@
 
 All notable changes to `android_kernel_nubia_NX789J_KernelSU-Next_SUSFS` are documented here.
 
+## [v0.5.0-rc.1] - 2026-12-19 (Locked `6.6.56` Baseline & Screen-Off / Suspend Stability Overhaul)
+
+### Locked Stock Baseline (`android15-6.6-2024-11_r7` / Exact `6.6.56`)
+- **Hard-locked `config/targets.json`, `scripts/setup.sh`, `scripts/build.sh`, `scripts/package.sh`, `scripts/verify.sh`, and `.github/workflows/build.yml` to `2024-11` (`6.6.56-android15-8-g38447e018c92-ab12829524-4k`, AOSP `android15-6.6-2024-11_r7`, commit `38447e018c92f6ae182067a02a6954fa92b33a73`, AVB OS `15`).**
+- Removed `2025-07` (`6.6.92`) and newer quarterly targets to prevent vendor-module behavioral drift against stock RedMagicOS 10 `6.6.56` `vendor_boot` / `vendor_dlkm` drivers during display power-down and `s2idle` deep sleep.
+- Added exact `6.6.56` kernel version assertions in `scripts/build.sh` and `scripts/verify.sh` (hard-fails if synced `Makefile` != `6.6.56`).
+
+### Clean Variants & Optional NoMount
+- **Default variant changed to `ksun-susfs` (recommended daily driver):** KernelSU-Next + Phase 2 hardened SUSFS `v2.4.0`, **without** NoMount/`_pathhide`/`_ghost`/`_hook`.
+- **Added `ksun-only` (most stable rooted variant):** New `config/ksun_only.fragment` (`CONFIG_KSU=y`, `# CONFIG_KSU_SUSFS is not set`, `# CONFIG_KSU_DEBUG is not set`, Samsung KDP/RKP/DEFEX disabled) — zero SUSFS VFS hooks, zero NoMount.
+- **NoMount made strictly opt-in (`--variant ksun-susfs-nomount`):** Disabled by default in local builds, CI pushes, and tagged releases.
+- Scoped `patches/equalise_setprocattr_pershoot.py` to opt-in NoMount/`_hook` builds so `ksun-susfs` and `ksun-only` never run synthetic `prepare_creds()`/`abort_creds()` cycles inside `setprocattr`.
+
+### Screen-Off, Suspend, VFS, RCU & Memory-Safety Hardening (`patches/harden_kernel.py` + `scripts/build.sh`)
+- **Power Management (`s2idle`):** Applied `common/avoid_extra_s2idle_wake_attempts.patch` (Sultan Alsawaf) from `Bouteillepleine/kernel_patches` across all variants.
+- **Freezable Workqueues & Passive fsnotify (`fs/susfs.c`, `setuid_hook.c`, `dispatch.c`):**
+  - Switched `susfs_extra_works` (`kern_path()` on FUSE `/sdcard`) from non-freezable `system_wq` to `system_freezable_wq` in `kernel/hook/setuid_hook.c` and `kernel/supercall/dispatch.c`.
+  - Switched `sdcard_cleanup_dwork` (`static_branch_disable()` -> `cpus_read_lock()`/`stop_machine()`) from non-freezable `system_unbound_wq` to `system_freezable_wq`.
+  - Switched `susfs_watch_dir_data_media_0` from synchronous `FS_OPEN_PERM` to passive `FS_OPEN`.
+  - Replaced 4x blocking `synchronize_rcu()` + unguarded `kfree_rcu(old_bitmap, rcu)` with `if (old_bitmap) kfree_rcu(old_bitmap, rcu)`.
+  - Added `!inode || !inode->i_mapping || !inode->i_sb` NULL guard in `susfs_is_inode_sus_path()` and `list_empty(&LH_SUS_PATH_LOOP) || !ksu_cred` fast-path in `susfs_run_sus_path_loop()`.
+- **SUSFS VFS / RCU / Refcount / Memory-Safety Fixes:**
+  - `fs/open.c::do_faccessat()`: Fixed `IS_ERR(fname)` missing check before `ksu_handle_faccessat()`, `filename_lookup()`, and `putname(fname)` (eliminates `putname(ERR_PTR)` panic).
+  - `fs/namei.c::lookup_fast()` & `do_tmpfile`/`do_o_path`/`path_openat`: Removed illegal `d_lookup_done(dentry)` inside `rcu_read_lock()` (`LOOKUP_RCU`), replaced double `dentry->d_inode` deref with single `READ_ONCE(dentry->d_inode)`, and guarded `OPEN_REDIRECT` `dentry`/`d_inode` pointers.
+  - `fs/readdir.c` (all 5 `filldir*` callbacks): Added `susfs_is_current_proc_umounted_app()` (UID `>= 10000`) fast-path before `ilookup()`/`iput()` so root/system/vendor/display/power HALs never trigger `inode_hash_lock` contention or synchronous `evict_inode()` inside `readdir`.
+  - `mm/memory.c::__access_remote_vm()`: Moved `vma` check after `get_user_page_vma_remote()` and released page via `put_page(page)` before breaking out.
+  - `fs/namespace.c::susfs_get_non_sus_vfsmnt_from_vfsmnt()`: Balanced `mntget()`/`dget()` on error fallback so `fs/statfs.c`'s `dput()`/`mntput()` cannot underflow refcounts.
+  - `security/selinux/hooks.c::susfs_selinux_inode_setxattr()`: Guarded `size > 0` before `str[size - 1]` to prevent underflow.
+  - `include/linux/susfs_def.h`: Parenthesized `SUSFS_IS_INODE_*` macros against operator-precedence bugs.
+  - `drivers/kernelsu/feature/selinux_hide.c`: Added `backup_sepolicy` NULL guard before `__security_context_to_sid_with_policy()`.
+- **Strict Zero-Drift KMI/ABI Gate:** Unchanged hard fail (`missing == 0`, `drifted == 0`, `conflicts == 0`, `min_stock >= 5000`, Kleaf KMI violations `== 0`) verified specifically against `6.6.56`'s `common/android/abi_gki_aarch64.stg`.
+
 ## [v0.4.0-alpha.1] - 2026-12-19 (Experimental — Complete Audit & Upgrade)
 
 ### Upgraded Components (Audited 2026-12-19, Centralized in `config/targets.json`)
@@ -12,43 +44,13 @@ All notable changes to `android_kernel_nubia_NX789J_KernelSU-Next_SUSFS` are doc
 - **GitHub Actions Workflow:** Upgraded official actions to Node 24 releases (`actions/checkout@v6`, `actions/cache@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`).
 
 ### Fixed & Hardened
-- **`patches/harden_kernel.py`:**
-  - Made `patch_susfs()` version-aware so `fsnotify_mark` slab-leak and error-cleanup hardening applies cleanly to both `susfs_fsnotify_group` / `susfs_watch_dir_data_media_0` (`>= 5391c3b`) and legacy `g` / `g_watch`.
-  - Paired `susfs_spoof_cmdline_or_bootconfig()` reader with `smp_load_acquire` + NULL guard matching the `smp_store_release` writer fix.
-  - Hardened `patch_ksun_seccomp_preserve()` to acquire `sighand->siglock` before reading `current->seccomp.mode`/`filter` (preventing sibling `TSYNC` races) and whitelisted modern Linux mount API (`fsopen`, `fsconfig`, `fsmount`, `move_mount`, `open_tree`, `mount_setattr`), `capset`, and `syslog`.
-  - Made `patch_selinux_dirty_edges()` gracefully skip when `_hook` is absent (enabling clean NoMount-free `ksun-susfs` builds).
-- **`patches/hide_nomount_kallsyms.py` (v2):** Closed ~20 symbol leaks under `CONFIG_KALLSYMS_ALL=y` (`ph_*` / `__initcall_pathhide` from `pathhide.c`, `gh_rule_*` from `ghost.c`, and `susfs_avd_rule_count`, `susfs_bootconfig_mutex`, `susfs_free_mark`, `selinux_mask_dirty_edges` from `harden_kernel.py`).
-- **`scripts/abi_gate.sh` (Strict Zero-Drift Hardening):** Added canonical `.stg` resolution, 5,000-symbol minimum KMI sanity floor (eliminates 0-symbol false-positive passes), duplicate conflicting CRC detection, explicit `Status : PASSED|FAILED` & `abi-gate.json` output, and hard CI release-job re-assertion.
-- **`scripts/build.sh`:** Fixed double-quoted `KSU_VERSION_TAG` in `Kbuild`, removed dead `CONFIG_KPROBES` sed, updated `apply_nomount_stack.sh` integration for `325ec1a` native 40-hex `NOMOUNT_REF`, added `--cve-backports` + `seq_lseek_null_guard.patch`, unified all pinned commits/tags in `config/targets.json`, and added UTC structured logging + `ERR` traps across scripts.
-- **Build Variants & Fragments:** Split `CONFIG_NOMOUNT=y` into `config/nomount.fragment`, removed `# nocheck` from `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y`, explicitly disabled `CONFIG_KSU_DEBUG`, and added clean 3-variant support (`ksun-susfs-nomount`, `ksun-susfs`, `vanilla`).
-- **AnyKernel3 & Packager (`anykernel3/anykernel.sh`, `scripts/package.sh`, `scripts/mkbootimg_v4.py`):** Changed `PATCH_VBMETA_FLAG=auto` -> `PATCH_VBMETA_FLAG=0` (prevents NX789J vbmeta bootloader loop), added dynamic `kernel.string` stamping, free-space (>= 100 MiB) + size (>= 16 MiB) verified backup with fallback & partial-file cleanup, 96 MiB boot partition overflow guard, and slot-specific recovery instructions.
-- **CI & Docs:** Added `pull_request` static checks, 2D `patch_level` x `variant` matrix (`both-stock`, `all-ksun`, `all`), hard release-job ABI gate check, `uname -r` -> build version matching table, and fixed stale Kconfig/filename claims across `README.md`, `docs/*`, `patches/append_fragment.py`, and `patches/README.md`.
+- Version-aware `fsnotify_mark` slab-leak fix, `smp_load_acquire`/`smp_store_release` bootconfig pairing, lock-safe seccomp preservation, v2 `/proc/kallsyms` filtering, `PATCH_VBMETA_FLAG=0`, and strict zero-drift `scripts/abi_gate.sh`.
 
 ## [v0.3.0-alpha.1] - 2026-12-15 (Experimental — Kernel Audit Hardening & 6.6 CVE Backports)
-
-### Added & Hardened
-- Switched Kleaf build from `--config=fast` to full Clang ThinLTO (`--lto=thin`, `CONFIG_LTO_CLANG_THIN=y`) with 16 GB CI swap for linking.
-- Enabled BBR as default TCP congestion control (`CONFIG_DEFAULT_BBR=y`, `CONFIG_DEFAULT_TCP_CONG="bbr"`).
-- Integrated KMI-safe 2025/2026 Linux 6.6 CVE security backports from `Bouteillepleine/kernel_patches/common/cve/6.6/`.
-- Expanded `patches/harden_kernel.py`:
-  - Preserved Android seccomp filters (`mode=2`) on root grant instead of tearing down `disable_seccomp()`.
-  - Hardened `fs/pathhide.c` and `fs/proc/ghost.c` with lockless RCU rule snapshots and zero-rule fast paths.
-  - Added NULL-checked `selinux_mask_dirty_edges()` parity in `susfs_security_compute_av_user()`, `fs/susfs.c` `.bss` hash-table shrinking (~744 KiB RAM savings), AVD rule capping (4096), `uts_sem` snapshots, `fake_cmdline_or_bootconfig` mutex + `smp_store_release`, and quiet release macros + Netlink proto 29 filtering in `fs/nomount.h`.
-  - Fixed `BIT_ULL(CAP_DAC_READ_SEARCH)` and `set_cred_ucounts()` error handling in `app_profile.c`.
-- Silenced SUSFS release logging (`# CONFIG_KSU_SUSFS_ENABLE_LOG is not set`), disabled unused Samsung RKP/KDP/DEFEX Kconfigs on SM8750, and aligned AVB `com.android.build.boot.os_version` (`16` for RMOS 11 / `2025-07+`, `15` for RMOS 10 / `2024-11`).
-- Upgraded bundled `anykernel3/` binaries to native ARM64 `aarch64` (`osm0sis/AnyKernel3` `41f04bd`).
+- Switched Kleaf to Clang ThinLTO (`--lto=thin`), enabled BBR default TCP congestion control, integrated KMI-safe 6.6 CVE backports, and upgraded AnyKernel3 binaries to native ARM64 `aarch64`.
 
 ## [v0.2.0-alpha.1] - Experimental
-
-### Added
-- **NoMount Hookless Prism VFS (`CONFIG_NOMOUNT=y`):** Integrated `Bouteillepleine/NoMount-Suite` (`1815a8cc434b`, engine `v1.36.14`).
-- **Zero-KMI-Drift Kernel Hiding Stack (`Bouteillepleine/kernel_patches` `51bf2d986a7e`):** `_pathhide`, `_ghost`, `_hook`, `patches/equalise_setprocattr_pershoot.py`, and `patches/hide_nomount_kallsyms.py`.
-- Deterministic SUSFS v2.4.0 coexistence reconciliation (`apply_susfs_kernel.sh` + 7 guard-site assertions + deferred `ghost_statfs_susfs.patch` + `apply_nomount_stack.sh verify`).
-- Updated pinned `pershoot/KernelSU-Next` `dev-susfs` commit to `8f41fd04a15b639bdfe8424058631830a3635bf1`.
+- Integrated NoMount Prism VFS, `_pathhide`, `_ghost`, `_hook`, and deterministic SUSFS `v2.4.0` reconciliation.
 
 ## [v0.1.0-alpha.1] - Unreleased / Experimental
-
-### Added
-- Initial independent Android 15/16 GKI 6.6 (`android15-6.6`) kernel build repository for Nubia RedMagic 10 Pro (`NX789J` / `NX789S`, Qualcomm SM8750 / `sun` / `aston`).
-- Verified stock GKI baseline pinning (`2025-07` `6.6.92` `r10` for RedMagicOS 11 and `2024-11` `6.6.56` `r7` for RedMagicOS 10).
-- Built-in KernelSU-Next (`pershoot/KernelSU-Next` `dev-susfs`, default UAPI `v5`), SUSFS `v2.4.0`, initial `patches/harden_kernel.py`, `scripts/abi_gate.sh`, AnyKernel3 installer, and GitHub Actions CI/CD workflow.
+- Initial independent Android 15 GKI 6.6 (`android15-6.6`) kernel build repository for Nubia RedMagic 10 Pro (`NX789J` / `NX789S`, Qualcomm SM8750 / `sun` / `aston`).

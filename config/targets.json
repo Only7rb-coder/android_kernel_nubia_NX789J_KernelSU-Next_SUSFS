@@ -6,17 +6,12 @@
     "codenames": ["sun", "aston"],
     "soc": "Qualcomm Snapdragon 8 Elite (SM8750)",
     "stock_kernels": {
-      "2025-07": {
-        "os": "RedMagicOS 11 (Android 16)",
-        "uname": "6.6.92-android15-8-g3637f4904cf5-ab13944661-4k",
-        "aosp_tag": "android15-6.6-2025-07_r10",
-        "aosp_commit": "3637f4904cf55eb3e7eccb9d747d754a4e199740"
-      },
       "2024-11": {
         "os": "RedMagicOS 10 (Android 15)",
         "uname": "6.6.56-android15-8-g38447e018c92-ab12829524-4k",
         "aosp_tag": "android15-6.6-2024-11_r7",
-        "aosp_commit": "38447e018c92f6ae182067a02a6954fa92b33a73"
+        "aosp_commit": "38447e018c92f6ae182067a02a6954fa92b33a73",
+        "expected_sublevel": "56"
       }
     },
     "page_size": "4k",
@@ -30,8 +25,8 @@
   },
   "version": "android15-6.6",
   "build_system": "kleaf",
-  "default_target": "2025-07",
-  "default_variant": "ksun-susfs-nomount",
+  "default_target": "2024-11",
+  "default_variant": "ksun-susfs",
   "pinned_components": {
     "audited_date": "2026-12-19",
     "ksu": {
@@ -41,7 +36,7 @@
       "upstream_dev_base": "637c18ba359ea6e63bb7d32e1876853513dc447c",
       "default_uapi_version": "5",
       "upstream_uapi_version": "7",
-      "notes": "pershoot/KernelSU-Next dev-susfs (post-v3.4.2 + TIF_SYSCALL_TRACEPOINT separation + LKM/SUSFS coexistence)"
+      "notes": "pershoot/KernelSU-Next dev-susfs (post-v3.4.2 + TIF_SYSCALL_TRACEPOINT separation + freezable-wq & seccomp hardening)"
     },
     "susfs": {
       "repo": "https://gitlab.com/simonpunk/susfs4ksu.git",
@@ -53,19 +48,19 @@
         "6387756d64b3ab9ececefc4523627a9ee05a7519",
         "161c058fed5544a6573d87124f346dadd5c4962d"
       ],
-      "notes": "simonpunk/susfs4ksu gki-android15-6.6 v2.4.0 + updated kallsyms symbol list + pershoot coexistence commits"
+      "notes": "simonpunk/susfs4ksu gki-android15-6.6 v2.4.0 + pershoot coexistence + Phase 2 VFS/namei/open/readdir/mm/fsnotify/freezable-wq hardening"
     },
     "nomount": {
       "repo": "https://github.com/Bouteillepleine/NoMount-Suite.git",
       "tag": "v1.3.222",
       "engine_version": "1.36.14",
       "commit": "903d84f8428ea13c15426a49c6c4a4bff13eb7a7",
-      "notes": "Bouteillepleine/NoMount-Suite v1.3.222 (hookless Prism VFS engine v1.36.14)"
+      "notes": "OPTIONAL / DEFAULT OFF: Bouteillepleine/NoMount-Suite v1.3.222 (hookless Prism VFS engine v1.36.14)"
     },
     "bp_patches": {
       "repo": "https://github.com/Bouteillepleine/kernel_patches.git",
       "commit": "325ec1a70eca971a9d48cff97c07e46d1296450e",
-      "notes": "Bouteillepleine/kernel_patches (_hook + _pathhide + _ghost + SUSFS reconciler + 6.6 CVEs + seq_lseek guard)"
+      "notes": "Bouteillepleine/kernel_patches (SUSFS reconciler + 6.6 CVEs + avoid_extra_s2idle_wake_attempts + seq_lseek guard + optional NoMount/_hook/_pathhide/_ghost)"
     },
     "anykernel3": {
       "repo": "https://github.com/osm0sis/AnyKernel3.git",
@@ -75,88 +70,56 @@
     }
   },
   "variants": {
+    "ksun-susfs": {
+      "suffix": "KSUN_SUSFS",
+      "display": "KSUN + SUSFS",
+      "recommended": true,
+      "fragments": [
+        "config/nx789j_gki.fragment",
+        "config/ksun_susfs.fragment"
+      ],
+      "description": "RECOMMENDED DAILY DRIVER: KernelSU-Next + hardened SUSFS v2.4.0 on exact stock 6.6.56 (NoMount OFF, s2idle & VFS hardened)"
+    },
+    "ksun-only": {
+      "suffix": "KSUN_ONLY",
+      "display": "KSUN Only (Most Stable)",
+      "recommended": false,
+      "fragments": [
+        "config/nx789j_gki.fragment",
+        "config/ksun_only.fragment"
+      ],
+      "description": "MOST STABLE: Pure KernelSU-Next on exact stock 6.6.56 with zero SUSFS/NoMount VFS hooks (s2idle & seq_lseek hardened)"
+    },
     "ksun-susfs-nomount": {
       "suffix": "KSUN_SUSFS_NOMOUNT",
-      "display": "KSUN + SUSFS + NoMount",
+      "display": "KSUN + SUSFS + NoMount (Optional/Experimental)",
+      "recommended": false,
+      "optional": true,
       "fragments": [
         "config/nx789j_gki.fragment",
         "config/ksun_susfs.fragment",
         "config/nomount.fragment"
       ],
-      "description": "Full stack: KernelSU-Next + SUSFS v2.4.0 + NoMount Prism VFS + _hook/_pathhide/_ghost + extended kallsyms"
-    },
-    "ksun-susfs": {
-      "suffix": "KSUN_SUSFS",
-      "display": "KSUN + SUSFS",
-      "fragments": [
-        "config/nx789j_gki.fragment",
-        "config/ksun_susfs.fragment"
-      ],
-      "description": "Standard root stack: KernelSU-Next + SUSFS v2.4.0 without NoMount or _pathhide/_ghost cloaks"
+      "description": "OPTIONAL / DEFAULT OFF (EXPERIMENTAL): Full stack adding NoMount Prism VFS + _hook/_pathhide/_ghost — higher VFS/suspend risk surface"
     },
     "vanilla": {
       "suffix": "Vanilla",
-      "display": "Vanilla GKI",
+      "display": "Vanilla GKI 6.6.56",
+      "recommended": false,
       "fragments": [
         "config/nx789j_gki.fragment"
       ],
-      "description": "Pure AOSP GKI 6.6 control build (no KernelSU-Next, no SUSFS, no NoMount)"
+      "description": "Pure stock AOSP GKI 6.6.56 control build + BBR + s2idle/seq_lseek/CVE fixes (no KernelSU-Next, no SUSFS, no NoMount)"
     }
   },
   "targets": [
-    {
-      "date": "2025-07",
-      "sublevel": "92",
-      "aosp_tag": "android15-6.6-2025-07_r10",
-      "os_version": "16",
-      "label": "stock-rmos11-baseline",
-      "notes": "Verified stock RedMagicOS 11 (Android 16) NX789J GKI baseline (6.6.92-android15-8)"
-    },
     {
       "date": "2024-11",
       "sublevel": "56",
       "aosp_tag": "android15-6.6-2024-11_r7",
       "os_version": "15",
       "label": "stock-rmos10-baseline",
-      "notes": "Verified stock RedMagicOS 10 (Android 15) NX789J GKI baseline (6.6.56-android15-8)"
-    },
-    {
-      "date": "2025-10",
-      "sublevel": "102",
-      "os_version": "16",
-      "label": "update"
-    },
-    {
-      "date": "2026-01",
-      "sublevel": "118",
-      "os_version": "16",
-      "label": "update"
-    },
-    {
-      "date": "2026-04",
-      "sublevel": "127",
-      "os_version": "16",
-      "label": "update"
-    },
-    {
-      "date": "2026-07",
-      "sublevel": "139",
-      "os_version": "16",
-      "label": "update"
-    },
-    {
-      "date": "2026-10",
-      "sublevel": "143",
-      "os_version": "16",
-      "label": "latest-quarterly",
-      "notes": "Latest active quarterly Android 15 6.6 GKI release (6.6.143)"
-    },
-    {
-      "date": "lts",
-      "sublevel": "165",
-      "os_version": "16",
-      "label": "lts-tracking",
-      "notes": "Rolling Android 15 6.6 LTS branch (6.6.165 as of 2026-12-19)"
+      "notes": "LOCKED exact stock RedMagicOS 10 (Android 15) NX789J GKI baseline (6.6.56-android15-8-g38447e018c92-ab12829524-4k)"
     }
   ]
 }

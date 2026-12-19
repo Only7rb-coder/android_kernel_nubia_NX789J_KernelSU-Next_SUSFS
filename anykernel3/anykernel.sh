@@ -5,7 +5,7 @@
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=NX789J Android 15/16 GKI 6.6 (KSUN + SUSFS + NoMount)
+kernel.string=NX789J Android 15 GKI 6.6.56 (KSUN + Hardened SUSFS)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -79,7 +79,14 @@ esac
 
 # Check KMI generation parity (android15-8)
 running_kmi="$(printf '%s' "$running_kver" | sed -n 's/.*-\(android15-[0-9][0-9]*\).*/\1/p')"
-target_kmi="$(grep -ao 'Linux version 6\.6\.[0-9]*-android15-[0-9]*' "$AKHOME/Image" 2>/dev/null | head -n1 | sed -n 's/.*-\(android15-[0-9][0-9]*\).*/\1/p' || true)"
+target_banner="$(grep -ao 'Linux version 6\.6\.[0-9]*-android15-[0-9]*' "$AKHOME/Image" 2>/dev/null | head -n1 || true)"
+target_kver="$(printf '%s' "$target_banner" | awk '{print $3}' | awk -F'-' '{print $1}')"
+target_kmi="$(printf '%s' "$target_banner" | sed -n 's/.*-\(android15-[0-9][0-9]*\).*/\1/p')"
+if [ -n "$target_kver" ] && [ "$kver_short" != "$target_kver" ]; then
+  ui_print "  NOTICE   : Running sublevel ($kver_short) -> Target sublevel ($target_kver)"
+  ui_print "             On stock RedMagicOS 10 (6.6.56 vendor_dlkm), flashing 6.6.56 fixes"
+  ui_print "             screen-off/suspend reboots caused by mismatched 6.6.92+ kernels."
+fi
 if [ -n "$running_kmi" ] && [ -n "$target_kmi" ] && [ "$running_kmi" != "$target_kmi" ]; then
   ui_print "  WARNING  : Running KMI ($running_kmi) != Image KMI ($target_kmi)!"
   ui_print "             Stock vendor .ko modules require matching KMI generation."

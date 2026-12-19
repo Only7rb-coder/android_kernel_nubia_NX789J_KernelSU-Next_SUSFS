@@ -1,0 +1,12 @@
+# Pure KernelSU-Next (Built-in GKI 2.0 / Kprobes + LSM Hooks — NO SUSFS, NO NoMount)
+# Most stable variant for NX789J (android15-6.6 / 6.6.56): stock VFS/namei/readdir/SELinux untouched.
+
+CONFIG_KSU=y
+# CONFIG_KSU_DEBUG is not set
+# CONFIG_KSU_SUSFS is not set
+
+# Disable unused Samsung RKP/KDP/DEFEX compatibility code on Qualcomm SM8750 (Nubia NX789J)
+# CONFIG_KSU_SAMSUNG_DEFEX is not set
+# CONFIG_KSU_SAMSUNG_KDP is not set
+# CONFIG_KSU_SAMSUNG_RKP is not set
+# CONFIG_KSU_SAMSUNG_NO_PATCH_TEXT is not set

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host validation and AOSP Android 15 GKI 6.6 source sync for Nubia RedMagic 10 Pro (NX789J).
+# Host validation and AOSP Android 15 GKI 6.6.56 source sync for Nubia RedMagic 10 Pro (NX789J).
 set -euo pipefail
 
 log()      { printf '[%s] %s\n' "$(date -u '+%H:%M:%S UTC')" "$*"; }
@@ -10,8 +10,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_DEVICE="NX789J"
 GKI_FAMILY="android15-6.6"
 
-OS_PATCH_LEVEL="2025-07"
-STOCK_TAG=""
+OS_PATCH_LEVEL="2024-11"
+STOCK_TAG="android15-6.6-2024-11_r7"
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
 DEVICE_CHECK="${TARGET_DEVICE}"
 
@@ -20,11 +20,11 @@ usage() {
 Usage: scripts/setup.sh [options]
 
 Options:
-  --device <MODEL>             Target device guard (must be NX789J or NX789S)
-  --patch-level <YYYY-MM|lts>  Android 15 6.6 GKI patch level (default: 2025-07 -> 6.6.92 RMOS 11 stock)
-  --stock-tag <tag>            Explicit AOSP release tag for common/ (auto-pinned from config/targets.json)
-  --work-dir <path>            Workspace directory (default: ./work)
-  -h, --help                   Show this help
+  --device <MODEL>         Target device guard (must be NX789J or NX789S)
+  --patch-level <YYYY-MM>  Locked Android 15 6.6 GKI baseline (2024-11 -> exact stock 6.6.56 RMOS 10)
+  --stock-tag <tag>        AOSP release tag for common/ (default: android15-6.6-2024-11_r7)
+  --work-dir <path>        Workspace directory (default: ./work)
+  -h, --help               Show this help
 EOF
 }
 
@@ -47,17 +47,21 @@ case "$DEVICE_CHECK" in
     ;;
 esac
 
-# Validate targets.json identity and resolve auto-pinned AOSP stock tag from single source of truth
+# Strictly enforce locked 2024-11 / 6.6.56 baseline from config/targets.json
 RESOLVED_TAG="$(python3 - "$REPO_ROOT/config/targets.json" "$OS_PATCH_LEVEL" <<'PY'
-import json, re, sys
+import json, sys
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 patch_level = sys.argv[2]
 if cfg.get("device", {}).get("model") != "NX789J" or cfg.get("version") != "android15-6.6":
     sys.exit("ERROR: config/targets.json does not match NX789J / android15-6.6")
 targets = {t["date"]: t for t in cfg.get("targets", [])}
-if patch_level not in targets and not re.match(r"^\d{4}-\d{2}$", patch_level):
-    sys.exit(f"ERROR: Unsupported patch level '{patch_level}'. Valid targets: {sorted(targets)}")
-print(targets.get(patch_level, {}).get("aosp_tag", ""))
+if patch_level not in targets:
+    sys.exit(
+        f"ERROR: Refusing unsupported patch level '{patch_level}'. "
+        f"This repository is strictly locked to stock 6.6.56 baseline: {sorted(targets)} "
+        f"(do NOT flash 6.6.92 or newer quarterlies on stock 6.6.56 vendor_dlkm)."
+    )
+print(targets[patch_level].get("aosp_tag", ""))
 PY
 )"
 
@@ -109,7 +113,7 @@ fi
 FORMATTED_BRANCH="${GKI_FAMILY}-${OS_PATCH_LEVEL}"
 log "=================================================================="
 log "[*] Target Device : Nubia RedMagic 10 Pro (${DEVICE_CHECK} / SM8750 / sun)"
-log "[*] Syncing AOSP  : common-${FORMATTED_BRANCH}${STOCK_TAG:+ (tag ${STOCK_TAG})}"
+log "[*] Syncing AOSP  : common-${FORMATTED_BRANCH} (pinned tag ${STOCK_TAG})"
 log "=================================================================="
 cd "$KERNEL_WS"
 
@@ -129,24 +133,11 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
   log "[*] Sync attempt $attempt/$MAX_RETRIES..."
   if repo init -u https://android.googlesource.com/kernel/manifest -b "common-${FORMATTED_BRANCH}" --depth=1; then
     DEFAULT_MANIFEST=".repo/manifests/default.xml"
-    REMOTE_BRANCH="$(git ls-remote https://android.googlesource.com/kernel/common "${FORMATTED_BRANCH}" || true)"
     TAG_FALLBACK=""
     if [ -n "$STOCK_TAG" ]; then
       log "[*] Pinning exact stock AOSP GKI release tag: ${STOCK_TAG}"
       sed -i "/path=\"common\"/ s|revision=\"[^\"]*\"|revision=\"refs/tags/${STOCK_TAG}\"|" "$DEFAULT_MANIFEST"
       TAG_FALLBACK="$STOCK_TAG"
-    elif grep -q "deprecated/" <<< "$REMOTE_BRANCH"; then
-      log "[*] Rewriting manifest for deprecated/${FORMATTED_BRANCH}"
-      sed -i "s|\"${FORMATTED_BRANCH}\"|\"deprecated/${FORMATTED_BRANCH}\"|g" "$DEFAULT_MANIFEST"
-    elif [ -z "$REMOTE_BRANCH" ]; then
-      LATEST_TAG="$(git ls-remote https://android.googlesource.com/kernel/common "refs/tags/${FORMATTED_BRANCH}_r*" 2>/dev/null \
-        | awk '{print $2}' | grep -v '\^{}$' | sed 's|refs/tags/||' \
-        | awk -F'_r' '{print $NF+0, $0}' | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
-      if [ -n "$LATEST_TAG" ]; then
-        log "[*] Branch head retired; pinning release tag ${LATEST_TAG}"
-        sed -i "/path=\"common\"/ s|revision=\"${FORMATTED_BRANCH}\"|revision=\"refs/tags/${LATEST_TAG}\"|" "$DEFAULT_MANIFEST"
-        TAG_FALLBACK="$LATEST_TAG"
-      fi
     fi
 
     SYNC_TAG_FLAGS="--no-tags"
@@ -154,7 +145,7 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
     SYNC_START="$(date +%s)"
     if timeout 25m repo sync -c --current-branch --no-clone-bundle $SYNC_TAG_FLAGS \
          --jobs-checkout="$REPO_CHECKOUT_JOBS" -j"$REPO_SYNC_JOBS"; then
-      log "[+] AOSP GKI 6.6 sync completed in $(( $(date +%s) - SYNC_START ))s"
+      log "[+] AOSP GKI 6.6.56 sync completed in $(( $(date +%s) - SYNC_START ))s"
       break
     fi
   fi

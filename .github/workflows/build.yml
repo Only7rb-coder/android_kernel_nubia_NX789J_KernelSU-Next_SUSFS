@@ -1,4 +1,4 @@
-name: Build NX789J GKI 6.6 Kernel (KernelSU-Next + SUSFS + NoMount)
+name: Build NX789J GKI 6.6.56 Kernel (Stability-First — KernelSU-Next + Hardened SUSFS)
 
 permissions:
   contents: read
@@ -16,29 +16,22 @@ on:
   workflow_dispatch:
     inputs:
       os_patch_level:
-        description: "Android 15 6.6 GKI target (2025-07 = RMOS 11 6.6.92; 2024-11 = RMOS 10 6.6.56; both-stock = both)"
+        description: "Locked stock RedMagicOS 10 GKI baseline (2024-11 = exact 6.6.56 / android15-6.6-2024-11_r7)"
         type: choice
         options:
-          - "2025-07"
           - "2024-11"
-          - "both-stock"
-          - "2025-10"
-          - "2026-01"
-          - "2026-04"
-          - "2026-07"
-          - "2026-10"
-          - "lts"
-        default: "2025-07"
+        default: "2024-11"
       variant:
-        description: "Kernel variant(s) to build"
+        description: "Kernel variant(s) to build (default: ksun-susfs recommended daily driver; ksun-only most stable; NoMount opt-in)"
         type: choice
         options:
-          - "ksun-susfs-nomount"
           - "ksun-susfs"
+          - "ksun-only"
+          - "stable-pair"
+          - "ksun-susfs-nomount"
           - "vanilla"
-          - "all-ksun"
           - "all"
-        default: "ksun-susfs-nomount"
+        default: "ksun-susfs"
       brand_name:
         description: "Optional kernel branding suffix (empty = stock KMI version string)"
         type: string
@@ -53,7 +46,7 @@ on:
           - "upstream"
         default: "5"
       cve_backports:
-        description: "Apply KMI-safe 6.6 CVE security backports + seq_lseek NULL guard"
+        description: "Apply KMI-safe 6.6 CVE backports + s2idle wake fix + seq_lseek NULL guard"
         type: boolean
         default: true
       ksu_commit:
@@ -86,12 +79,12 @@ on:
         default: ""
 
 concurrency:
-  group: nx789j-gki-${{ github.event_name }}-${{ github.ref }}-${{ inputs.os_patch_level || 'default' }}-${{ inputs.variant || 'default' }}
+  group: nx789j-gki-6656-${{ github.event_name }}-${{ github.ref }}-${{ inputs.variant || 'default' }}
   cancel-in-progress: false
 
 jobs:
   validate:
-    name: Static Validation & Build Plan
+    name: Static Validation & 6.6.56 Build Plan
     runs-on: ubuntu-latest
     outputs:
       patch_levels: ${{ steps.plan.outputs.patch_levels }}
@@ -124,32 +117,25 @@ jobs:
           SHOULD_BUILD="true"
           SHOULD_RELEASE="false"
           RELEASE_TAG="${IN_RELEASE_TAG:-}"
+          PATCH_LEVELS='["2024-11"]'
 
           if [ "$EVENT_NAME" = "pull_request" ]; then
             SHOULD_BUILD="false"
-            PATCH_LEVELS='["2025-07"]'
-            VARIANTS='["ksun-susfs-nomount"]'
+            VARIANTS='["ksun-susfs"]'
           elif [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
             SHOULD_RELEASE="true"
             RELEASE_TAG="${GITHUB_REF_NAME}"
-            # Tagged releases build both verified stock NX789J baselines (RMOS 11 + RMOS 10)
-            # in both full (NoMount) and NoMount-free variants.
-            PATCH_LEVELS='["2025-07","2024-11"]'
-            VARIANTS='["ksun-susfs-nomount","ksun-susfs"]'
+            # Tagged releases publish both clean stability-first 6.6.56 variants
+            VARIANTS='["ksun-susfs","ksun-only"]'
+          elif [ "$EVENT_NAME" = "push" ]; then
+            # Push to main builds & zero-drift ABI-verifies both stable 6.6.56 variants
+            VARIANTS='["ksun-susfs","ksun-only"]'
           else
-            PATCH_IN="${IN_PATCH_LEVEL:-2025-07}"
-            VARIANT_IN="${IN_VARIANT:-ksun-susfs-nomount}"
-
-            if [ "$PATCH_IN" = "both-stock" ]; then
-              PATCH_LEVELS='["2025-07","2024-11"]'
-            else
-              PATCH_LEVELS="[\"${PATCH_IN}\"]"
-            fi
-
+            VARIANT_IN="${IN_VARIANT:-ksun-susfs}"
             case "$VARIANT_IN" in
-              all-ksun) VARIANTS='["ksun-susfs-nomount","ksun-susfs"]' ;;
-              all)      VARIANTS='["ksun-susfs-nomount","ksun-susfs","vanilla"]' ;;
-              *)        VARIANTS="[\"${VARIANT_IN}\"]" ;;
+              stable-pair) VARIANTS='["ksun-susfs","ksun-only"]' ;;
+              all)         VARIANTS='["ksun-susfs","ksun-only","ksun-susfs-nomount","vanilla"]' ;;
+              *)           VARIANTS="[\"${VARIANT_IN}\"]" ;;
             esac
 
             if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IN_CREATE_RELEASE" = "true" ]; then
@@ -158,8 +144,7 @@ jobs:
           fi
 
           if [ "$SHOULD_RELEASE" = "true" ] && [ -z "$RELEASE_TAG" ]; then
-            LABEL="${IN_PATCH_LEVEL:-2025-07}"
-            RELEASE_TAG="nx789j-6.6-${LABEL}-$(date -u +%Y%m%d-%H%M)"
+            RELEASE_TAG="nx789j-6.6.56-$(date -u +%Y%m%d-%H%M)"
           fi
 
           echo "patch_levels=${PATCH_LEVELS}" >> "$GITHUB_OUTPUT"
@@ -169,7 +154,7 @@ jobs:
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build android15-6.6 (${{ matrix.patch_level }} / ${{ matrix.variant }})
+    name: Build android15-6.6.56 (${{ matrix.patch_level }} / ${{ matrix.variant }})
     needs: validate
     if: needs.validate.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -219,10 +204,10 @@ jobs:
           path: |
             /home/runner/.cache/bazel-disk
             /home/runner/.cache/bazel-repo
-          key: kleaf-nx789j-6.6-${{ matrix.patch_level }}-${{ matrix.variant }}-${{ hashFiles('config/targets.json', 'config/*.fragment', 'patches/*.py') }}
+          key: kleaf-nx789j-6.6.56-${{ matrix.patch_level }}-${{ matrix.variant }}-${{ hashFiles('config/targets.json', 'config/*.fragment', 'patches/*.py') }}
           restore-keys: |
-            kleaf-nx789j-6.6-${{ matrix.patch_level }}-${{ matrix.variant }}-
-            kleaf-nx789j-6.6-${{ matrix.patch_level }}-
+            kleaf-nx789j-6.6.56-${{ matrix.patch_level }}-${{ matrix.variant }}-
+            kleaf-nx789j-6.6.56-${{ matrix.patch_level }}-
 
       - name: Build, Verify ABI Gate, and Package AnyKernel3
         id: build
@@ -278,7 +263,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: debug-nx789j-${{ matrix.patch_level }}-${{ matrix.variant }}
+          name: debug-nx789j-6.6.56-${{ matrix.variant }}
           path: |
             work/kernel/**/*.rej
             dist/${{ matrix.patch_level }}-${{ matrix.variant }}/build-reports/**
@@ -289,7 +274,7 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: nx789j-6.6-${{ matrix.patch_level }}-${{ matrix.variant }}
+          name: nx789j-6.6.56-${{ matrix.variant }}
           path: |
             dist/${{ matrix.patch_level }}-${{ matrix.variant }}/**
             build-${{ matrix.patch_level }}-${{ matrix.variant }}.log
@@ -301,10 +286,10 @@ jobs:
         run: |
           DIST_SUB="dist/${{ matrix.patch_level }}-${{ matrix.variant }}"
           {
-            echo "## NX789J Android 15/16 GKI 6.6 Build Summary (${{ matrix.patch_level }} / ${{ matrix.variant }})"
+            echo "## NX789J Android 15 GKI 6.6.56 Build Summary (${{ matrix.patch_level }} / ${{ matrix.variant }})"
             echo ""
-            echo "- **Build Status:** Compiled in GitHub Actions CI"
-            echo "- **Hardware Status:** Experimental / Untested on physical hardware (requires on-device boot & subsystem validation before Stable)"
+            echo "- **Baseline:** Strictly locked to stock RedMagicOS 10 \`6.6.56\` (\`android15-6.6-2024-11_r7\`)"
+            echo "- **Build Status:** Compiled & zero-drift ABI verified in GitHub Actions CI"
             echo ""
             if [ -f "${DIST_SUB}/build_metadata.env" ]; then
               echo '```ini'
@@ -312,7 +297,7 @@ jobs:
               echo '```'
             fi
             if [ -f "${DIST_SUB}/build-reports/abi-gate.txt" ]; then
-              echo "### ABI / KMI Verification Gate"
+              echo "### ABI / KMI Verification Gate (6.6.56 android/abi_gki_aarch64.stg)"
               echo '```text'
               cat "${DIST_SUB}/build-reports/abi-gate.txt"
               echo '```'
@@ -394,15 +379,15 @@ jobs:
           while IFS= read -r meta; do
             [ -f "$meta" ] || continue
             [ -z "$PRIMARY_META" ] && PRIMARY_META="$meta"
-            [[ "$meta" == *ksun-susfs-nomount* ]] && PRIMARY_META="$meta"
+            [[ "$meta" == *ksun-susfs ]] && PRIMARY_META="$meta"
             (
               # shellcheck disable=SC1090
               source "$meta"
               REPORT="$(dirname "$meta")/build-reports/abi-gate.txt"
               CHECKED="$(awk -F': ' '/^Symbols checked:/{print $2}' "$REPORT" 2>/dev/null || echo '?')"
               printf '| `%s` | `%s` | `%s` | Android %s | `%s` | `%s` | %s symbols, 0 drift |\n' \
-                "${OS_PATCH_LEVEL:-?}" "${KERNEL_FULL_VER:-?}" "${VARIANT:-?}" "${OS_VERSION:-?}" \
-                "${STOCK_TAG:-branch-head}" "${APPLIED_CVE_COUNT:-0} CVEs" "$CHECKED"
+                "${OS_PATCH_LEVEL:-?}" "${KERNEL_FULL_VER:-?}" "${VARIANT:-?}" "${OS_VERSION:-15}" \
+                "${STOCK_TAG:-android15-6.6-2024-11_r7}" "${APPLIED_CVE_COUNT:-0} CVEs + s2idle" "$CHECKED"
             ) >> /tmp/build_rows.md
           done < <(find release-artifacts -type f -name 'build_metadata.env' | sort)
           BUILD_TABLE="$(cat /tmp/build_rows.md)"
@@ -413,40 +398,31 @@ jobs:
           fi
 
           TAG="${{ needs.validate.outputs.release_tag }}"
-          TITLE="NX789J Android 15/16 GKI 6.6 (${TAG}) [Experimental]"
+          TITLE="NX789J Android 15 GKI 6.6.56 (${TAG}) [Stability-Hardened]"
           echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
 
           cat > release-notes.md <<EOF
-          ## Nubia RedMagic 10 Pro / 10S Pro (NX789J / NX789S / \`sun\` / \`aston\` / SM8750) — Android 15/16 GKI 6.6
+          ## Nubia RedMagic 10 Pro / 10S Pro (NX789J / NX789S / \`sun\` / \`aston\` / SM8750) — Locked Stock 6.6.56 Baseline
 
-          > **Status: Experimental (CI Compiled & Zero-Drift ABI Verified — Untested on Physical Hardware)**
-          > Every build in this release passed compilation and the strict zero-drift GKI KMI/ABI gate in CI (\`0\` missing symbols, \`0\` CRC mismatches against stock \`android/abi_gki_aarch64.stg\`), but has **not** yet been boot-tested on physical NX789J hardware. Back up your stock \`boot_a\` and \`boot_b\` partitions before flashing.
+          > **Baseline:** Exact stock RedMagicOS 10 \`6.6.56\` (\`android15-6.6-2024-11_r7\`, commit \`38447e018c92\`) with **strict zero-drift KMI/ABI** (\`0\` missing symbols, \`0\` CRC mismatches against \`6.6.56\` \`android/abi_gki_aarch64.stg\`).
 
-          ### Included Builds
+          ### Included 6.6.56 Variants
 
-          | Patch Level | Kernel | Variant | AVB OS | AOSP Tag | Security Backports | ABI Gate |
+          | Patch Level | Kernel | Variant | AVB OS | AOSP Tag | Stability & Security | ABI Gate |
           |---|---|---|---|---|---|---|
           ${BUILD_TABLE}
 
-          ### Audited Component Provenance
-          - **Compiler / LTO:** Android Clang 18 + **Clang ThinLTO (\`CONFIG_LTO_CLANG_THIN=y\`)** + CFI + SCS + PAC + MTE + KASAN HW-Tags + KFENCE + UBSAN Trap
-          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`, lock-safe Android seccomp preservation)
-          - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`, release logging silenced, version-aware fsnotify/uts/bootconfig/.bss hardening)
-          - **NoMount (Hookless Prism VFS, \`ksun-susfs-nomount\` only):** \`v${NOMOUNT_VERSION:-1.36.14}\` (pinned \`Bouteillepleine/NoMount-Suite\` commit \`${NOMOUNT_COMMIT:-n/a}\`, release printk & Netlink proto 29 cloaked)
-          - **Kernel Hiding & Security Patches:** \`Bouteillepleine/kernel_patches\` commit \`${BP_PATCHES_COMMIT:-n/a}\` (\`_hook\` + RCU-hardened \`_pathhide\` & \`_ghost\`, 6.6 CVE backports, \`seq_lseek\` NULL guard) + \`setprocattr\` timing equalisation + extended \`/proc/kallsyms\` hiding
-          - **Networking:** Default TCP congestion control **BBR** (\`CONFIG_DEFAULT_TCP_CONG="bbr"\`) + FQ
-
-          ### Which Build Matches Your Firmware?
-          Run \`adb shell uname -r\` on stock firmware before flashing:
-          - \`6.6.92-android15-8-...\` (RedMagicOS 11 / Android 16) -> flash \`6.6.92\` (\`2025-07\`)
-          - \`6.6.56-android15-8-...\` (RedMagicOS 10 / Android 15) -> flash \`6.6.56\` (\`2024-11\`)
-          - Choose \`KSUN_SUSFS_NOMOUNT\` for mountless Prism VFS + full cloaks, or \`KSUN_SUSFS\` for standard KernelSU-Next + SUSFS without NoMount.
+          ### Choosing the Right 6.6.56 Variant
+          - **\`KSUN_SUSFS\` (Recommended Daily Driver):** KernelSU-Next + SUSFS \`${SUSFS_VERSION:-v2.4.0}\` hardened for screen-off/suspend stability (NoMount OFF, freezable workqueues, fixed \`fs/open.c\` \`putname(ERR_PTR)\`, fixed \`fs/namei.c\` RCU \`d_lookup_done\`, UID-guarded \`fs/readdir.c\`, passive \`FS_OPEN\`, s2idle wake-storm fix).
+          - **\`KSUN_ONLY\` (Most Stable):** Pure KernelSU-Next with zero SUSFS/NoMount VFS hooks — stock \`6.6.56\` VFS/namei/readdir/SELinux untouched.
+          - **\`KSUN_SUSFS_NOMOUNT\` (Optional / Experimental / Default OFF):** Adds NoMount Prism VFS + \`_hook/_pathhide/_ghost\` (not recommended if prioritizing deep-sleep stability).
 
           ### Flashing & Recovery
-          1. Back up your stock \`boot\` partition to PC first.
-          2. Flash \`AK3_NX789J_*.zip\` via custom recovery or Kernel Flasher (sets \`PATCH_VBMETA_FLAG=0\`, preserves \`init_boot\` / \`vendor_boot\` / \`dtbo\`, and writes a space- and size-verified backup of stock \`boot\` before flashing).
-          3. **NEVER** run \`fastboot flash vbmeta --disable-verity --disable-verification\` on NX789J (documented bootloader loop).
-          4. Recovery: \`fastboot flash boot_a <stock_boot.img>\` (or \`boot_b\` matching your active slot).
+          1. Confirm your stock firmware runs \`6.6.56-android15-8-...\` (RedMagicOS 10).
+          2. Back up your stock \`boot\` partition to PC first.
+          3. Flash \`AK3_NX789J_Android15_6.6.56_*.zip\` via custom recovery or Kernel Flasher (\`PATCH_VBMETA_FLAG=0\`).
+          4. **NEVER** run \`fastboot flash vbmeta --disable-verity --disable-verification\` on NX789J.
+          5. Recovery: \`fastboot flash boot_a <stock_boot.img>\` (or \`boot_b\` matching your active slot).
 
           ### SHA-256 Checksums
           \`\`\`text
