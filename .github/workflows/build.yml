@@ -5,6 +5,9 @@ permissions:
   actions: read
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -13,11 +16,12 @@ on:
   workflow_dispatch:
     inputs:
       os_patch_level:
-        description: "Android 15 6.6 GKI target (2025-07 = RMOS 11 6.6.92 stock; 2024-11 = RMOS 10 6.6.56 stock)"
+        description: "Android 15 6.6 GKI target (2025-07 = RMOS 11 6.6.92; 2024-11 = RMOS 10 6.6.56; both-stock = both)"
         type: choice
         options:
           - "2025-07"
           - "2024-11"
+          - "both-stock"
           - "2025-10"
           - "2026-01"
           - "2026-04"
@@ -29,32 +33,43 @@ on:
         description: "Kernel variant(s) to build"
         type: choice
         options:
+          - "ksun-susfs-nomount"
           - "ksun-susfs"
           - "vanilla"
-          - "both"
-        default: "ksun-susfs"
+          - "all-ksun"
+          - "all"
+        default: "ksun-susfs-nomount"
       brand_name:
         description: "Optional kernel branding suffix (empty = stock KMI version string)"
         type: string
         default: ""
       ksu_uapi_version:
-        description: "KernelSU-Next UAPI version (5 = official Manager v3.4.2; 'upstream' = dev HEAD)"
-        type: string
+        description: "KernelSU-Next UAPI version (5 = official Manager v3.4.2; 6/7/upstream = dev)"
+        type: choice
+        options:
+          - "5"
+          - "6"
+          - "7"
+          - "upstream"
         default: "5"
+      cve_backports:
+        description: "Apply KMI-safe 6.6 CVE security backports + seq_lseek NULL guard"
+        type: boolean
+        default: true
       ksu_commit:
-        description: "KernelSU-Next commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        description: "KernelSU-Next commit override (empty = config/targets.json pin; 'latest' = upstream HEAD)"
         type: string
         default: ""
       susfs_commit:
-        description: "SUSFS commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        description: "SUSFS commit override (empty = config/targets.json pin; 'latest' = upstream HEAD)"
         type: string
         default: ""
       nomount_commit:
-        description: "NoMount-Suite commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        description: "NoMount-Suite commit override (empty = config/targets.json pin; 'latest' = upstream HEAD)"
         type: string
         default: ""
       bp_patches_commit:
-        description: "Bouteillepleine/kernel_patches commit override (empty = audited pin; 'latest' = upstream HEAD)"
+        description: "Bouteillepleine/kernel_patches commit override (empty = config/targets.json pin; 'latest' = upstream HEAD)"
         type: string
         default: ""
       build_boot_img:
@@ -71,7 +86,7 @@ on:
         default: ""
 
 concurrency:
-  group: nx789j-gki-${{ github.ref }}-${{ inputs.os_patch_level || '2025-07' }}-${{ inputs.variant || 'ksun-susfs' }}
+  group: nx789j-gki-${{ github.event_name }}-${{ github.ref }}-${{ inputs.os_patch_level || 'default' }}-${{ inputs.variant || 'default' }}
   cancel-in-progress: false
 
 jobs:
@@ -79,13 +94,14 @@ jobs:
     name: Static Validation & Build Plan
     runs-on: ubuntu-latest
     outputs:
-      os_patch_level: ${{ steps.plan.outputs.os_patch_level }}
+      patch_levels: ${{ steps.plan.outputs.patch_levels }}
       variants: ${{ steps.plan.outputs.variants }}
+      should_build: ${{ steps.plan.outputs.should_build }}
       should_release: ${{ steps.plan.outputs.should_release }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Run Static Verification
         shell: bash
@@ -105,45 +121,67 @@ jobs:
           GITHUB_REF_FULL: ${{ github.ref }}
         run: |
           set -euo pipefail
-          PATCH_LEVEL="${IN_PATCH_LEVEL:-2025-07}"
-          VARIANT_IN="${IN_VARIANT:-ksun-susfs}"
-
-          if [ "$VARIANT_IN" = "both" ]; then
-            VARIANTS='["ksun-susfs","vanilla"]'
-          else
-            VARIANTS="[\"${VARIANT_IN}\"]"
-          fi
-
+          SHOULD_BUILD="true"
           SHOULD_RELEASE="false"
           RELEASE_TAG="${IN_RELEASE_TAG:-}"
-          if [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            SHOULD_BUILD="false"
+            PATCH_LEVELS='["2025-07"]'
+            VARIANTS='["ksun-susfs-nomount"]'
+          elif [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
             SHOULD_RELEASE="true"
             RELEASE_TAG="${GITHUB_REF_NAME}"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IN_CREATE_RELEASE" = "true" ]; then
-            SHOULD_RELEASE="true"
+            # Tagged releases build both verified stock NX789J baselines (RMOS 11 + RMOS 10)
+            # in both full (NoMount) and NoMount-free variants.
+            PATCH_LEVELS='["2025-07","2024-11"]'
+            VARIANTS='["ksun-susfs-nomount","ksun-susfs"]'
+          else
+            PATCH_IN="${IN_PATCH_LEVEL:-2025-07}"
+            VARIANT_IN="${IN_VARIANT:-ksun-susfs-nomount}"
+
+            if [ "$PATCH_IN" = "both-stock" ]; then
+              PATCH_LEVELS='["2025-07","2024-11"]'
+            else
+              PATCH_LEVELS="[\"${PATCH_IN}\"]"
+            fi
+
+            case "$VARIANT_IN" in
+              all-ksun) VARIANTS='["ksun-susfs-nomount","ksun-susfs"]' ;;
+              all)      VARIANTS='["ksun-susfs-nomount","ksun-susfs","vanilla"]' ;;
+              *)        VARIANTS="[\"${VARIANT_IN}\"]" ;;
+            esac
+
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$IN_CREATE_RELEASE" = "true" ]; then
+              SHOULD_RELEASE="true"
+            fi
           fi
 
           if [ "$SHOULD_RELEASE" = "true" ] && [ -z "$RELEASE_TAG" ]; then
-            RELEASE_TAG="nx789j-6.6-${PATCH_LEVEL}-$(date -u +%Y%m%d-%H%M)"
+            LABEL="${IN_PATCH_LEVEL:-2025-07}"
+            RELEASE_TAG="nx789j-6.6-${LABEL}-$(date -u +%Y%m%d-%H%M)"
           fi
 
-          echo "os_patch_level=${PATCH_LEVEL}" >> "$GITHUB_OUTPUT"
+          echo "patch_levels=${PATCH_LEVELS}" >> "$GITHUB_OUTPUT"
           echo "variants=${VARIANTS}" >> "$GITHUB_OUTPUT"
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
           echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build android15-6.6 (${{ needs.validate.outputs.os_patch_level }} / ${{ matrix.variant }})
+    name: Build android15-6.6 (${{ matrix.patch_level }} / ${{ matrix.variant }})
     needs: validate
+    if: needs.validate.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        patch_level: ${{ fromJSON(needs.validate.outputs.patch_levels) }}
         variant: ${{ fromJSON(needs.validate.outputs.variants) }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Free Runner Disk Space
         uses: endersonmenezes/free-disk-space@v4
@@ -173,18 +211,18 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bc bison build-essential ccache curl flex git jq libelf-dev libssl-dev lz4 perl python3 zip
+          sudo apt-get install -y -qq bc bison build-essential ccache curl file flex git jq libelf-dev libssl-dev lz4 perl python3 zip
 
       - name: Restore Bazel / Kleaf Cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /home/runner/.cache/bazel-disk
             /home/runner/.cache/bazel-repo
-          key: kleaf-nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}-${{ hashFiles('config/*.fragment', 'patches/*.py') }}
+          key: kleaf-nx789j-6.6-${{ matrix.patch_level }}-${{ matrix.variant }}-${{ hashFiles('config/targets.json', 'config/*.fragment', 'patches/*.py') }}
           restore-keys: |
-            kleaf-nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}-
-            kleaf-nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-
+            kleaf-nx789j-6.6-${{ matrix.patch_level }}-${{ matrix.variant }}-
+            kleaf-nx789j-6.6-${{ matrix.patch_level }}-
 
       - name: Build, Verify ABI Gate, and Package AnyKernel3
         id: build
@@ -192,10 +230,11 @@ jobs:
         env:
           BAZEL_DISK_CACHE: /home/runner/.cache/bazel-disk
           BAZEL_REPO_CACHE: /home/runner/.cache/bazel-repo
-          IN_PATCH_LEVEL: ${{ needs.validate.outputs.os_patch_level }}
+          IN_PATCH_LEVEL: ${{ matrix.patch_level }}
           IN_VARIANT: ${{ matrix.variant }}
           IN_BRAND: ${{ inputs.brand_name }}
           IN_KSU_UAPI: ${{ inputs.ksu_uapi_version }}
+          IN_CVE_BACKPORTS: ${{ github.event_name == 'workflow_dispatch' && !inputs.cve_backports && 'false' || 'true' }}
           IN_KSU_COMMIT: ${{ inputs.ksu_commit }}
           IN_SUSFS_COMMIT: ${{ inputs.susfs_commit }}
           IN_NOMOUNT_COMMIT: ${{ inputs.nomount_commit }}
@@ -204,6 +243,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x scripts/*.sh scripts/*.py patches/*.py anykernel3/anykernel.sh
+          DIST_SUB="${GITHUB_WORKSPACE}/dist/${IN_PATCH_LEVEL}-${IN_VARIANT}"
           BUILD_ARGS=(
             --device NX789J
             --patch-level "$IN_PATCH_LEVEL"
@@ -211,15 +251,16 @@ jobs:
             --brand "${IN_BRAND:-}"
             --keep-kmi true
             --ksu-uapi-version "${IN_KSU_UAPI:-5}"
+            --cve-backports "$IN_CVE_BACKPORTS"
             --build-boot-img "$IN_BUILD_BOOT_IMG"
             --work-dir "${GITHUB_WORKSPACE}/work"
-            --out-dir "${GITHUB_WORKSPACE}/dist/${IN_VARIANT}"
+            --out-dir "$DIST_SUB"
           )
           [ -n "${IN_KSU_COMMIT:-}" ] && BUILD_ARGS+=(--ksu-commit "$IN_KSU_COMMIT")
           [ -n "${IN_SUSFS_COMMIT:-}" ] && BUILD_ARGS+=(--susfs-commit "$IN_SUSFS_COMMIT")
           [ -n "${IN_NOMOUNT_COMMIT:-}" ] && BUILD_ARGS+=(--nomount-commit "$IN_NOMOUNT_COMMIT")
           [ -n "${IN_BP_PATCHES_COMMIT:-}" ] && BUILD_ARGS+=(--bp-patches-commit "$IN_BP_PATCHES_COMMIT")
-          ./scripts/build.sh "${BUILD_ARGS[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/build-${IN_VARIANT}.log"
+          ./scripts/build.sh "${BUILD_ARGS[@]}" 2>&1 | tee "${GITHUB_WORKSPACE}/build-${IN_PATCH_LEVEL}-${IN_VARIANT}.log"
 
       - name: Prune Oversized Bazel Disk Cache (> 4 GB)
         if: always()
@@ -235,50 +276,51 @@ jobs:
 
       - name: Collect Patch Rejects & Logs on Failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: debug-nx789j-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}
+          name: debug-nx789j-${{ matrix.patch_level }}-${{ matrix.variant }}
           path: |
             work/kernel/**/*.rej
-            dist/${{ matrix.variant }}/build-reports/**
-            dist/${{ matrix.variant }}/built.config
-            build-${{ matrix.variant }}.log
+            dist/${{ matrix.patch_level }}-${{ matrix.variant }}/build-reports/**
+            dist/${{ matrix.patch_level }}-${{ matrix.variant }}/built.config
+            build-${{ matrix.patch_level }}-${{ matrix.variant }}.log
           if-no-files-found: ignore
 
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: nx789j-6.6-${{ needs.validate.outputs.os_patch_level }}-${{ matrix.variant }}
+          name: nx789j-6.6-${{ matrix.patch_level }}-${{ matrix.variant }}
           path: |
-            dist/${{ matrix.variant }}/**
-            build-${{ matrix.variant }}.log
+            dist/${{ matrix.patch_level }}-${{ matrix.variant }}/**
+            build-${{ matrix.patch_level }}-${{ matrix.variant }}.log
           retention-days: 30
 
       - name: Write Job Summary
         if: always()
         shell: bash
         run: |
+          DIST_SUB="dist/${{ matrix.patch_level }}-${{ matrix.variant }}"
           {
-            echo "## NX789J Android 15/16 GKI 6.6 Build Summary (${{ matrix.variant }})"
+            echo "## NX789J Android 15/16 GKI 6.6 Build Summary (${{ matrix.patch_level }} / ${{ matrix.variant }})"
             echo ""
             echo "- **Build Status:** Compiled in GitHub Actions CI"
             echo "- **Hardware Status:** Experimental / Untested on physical hardware (requires on-device boot & subsystem validation before Stable)"
             echo ""
-            if [ -f "dist/${{ matrix.variant }}/build_metadata.env" ]; then
+            if [ -f "${DIST_SUB}/build_metadata.env" ]; then
               echo '```ini'
-              cat "dist/${{ matrix.variant }}/build_metadata.env"
+              cat "${DIST_SUB}/build_metadata.env"
               echo '```'
             fi
-            if [ -f "dist/${{ matrix.variant }}/build-reports/abi-gate.txt" ]; then
+            if [ -f "${DIST_SUB}/build-reports/abi-gate.txt" ]; then
               echo "### ABI / KMI Verification Gate"
               echo '```text'
-              cat "dist/${{ matrix.variant }}/build-reports/abi-gate.txt"
+              cat "${DIST_SUB}/build-reports/abi-gate.txt"
               echo '```'
             fi
-            if [ -f "dist/${{ matrix.variant }}/SHA256SUMS.txt" ]; then
+            if [ -f "${DIST_SUB}/SHA256SUMS.txt" ]; then
               echo "### SHA-256 Checksums"
               echo '```text'
-              cat "dist/${{ matrix.variant }}/SHA256SUMS.txt"
+              cat "${DIST_SUB}/SHA256SUMS.txt"
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -293,9 +335,40 @@ jobs:
       actions: read
     steps:
       - name: Download Built Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-artifacts
+
+      - name: Enforce Hard ABI Gate Across All Release Artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT_COUNT=0
+          for meta in release-artifacts/*/build_metadata.env; do
+            [ -f "$meta" ] || continue
+            ART_DIR="$(dirname "$meta")"
+            REPORT="$ART_DIR/build-reports/abi-gate.txt"
+            if [ ! -s "$REPORT" ]; then
+              echo "ERROR: Missing ABI gate report for artifact $(basename "$ART_DIR")!" >&2
+              exit 1
+            fi
+            grep -qx 'Status         : PASSED' "$REPORT" || {
+              echo "ERROR: ABI gate did not PASS for $(basename "$ART_DIR"):" >&2
+              cat "$REPORT" >&2
+              exit 1
+            }
+            grep -qx 'Missing symbols: 0' "$REPORT" || {
+              echo "ERROR: Missing KMI symbols detected in $(basename "$ART_DIR")!" >&2
+              exit 1
+            }
+            grep -qx 'CRC mismatches : 0' "$REPORT" || {
+              echo "ERROR: KMI CRC mismatches detected in $(basename "$ART_DIR")!" >&2
+              exit 1
+            }
+            REPORT_COUNT=$((REPORT_COUNT + 1))
+            echo "[+] Verified zero-drift ABI gate PASSED: $(basename "$ART_DIR")"
+          done
+          [ "$REPORT_COUNT" -gt 0 ] || { echo "ERROR: No build artifacts found to release!" >&2; exit 1; }
 
       - name: Assemble Release Assets & Notes
         id: prep
@@ -315,49 +388,63 @@ jobs:
             sha256sum * > SHA256SUMS.txt
           )
 
-          META="$(find release-artifacts -path '*ksun-susfs*' -name 'build_metadata.env' | head -n1 || true)"
-          if [ -z "$META" ]; then
-            META="$(find release-artifacts -type f -name 'build_metadata.env' | head -n1 || true)"
-          fi
-          if [ -n "$META" ]; then
+          BUILD_TABLE=""
+          PRIMARY_META=""
+          for meta in release-artifacts/*/build_metadata.env; do
+            [ -f "$meta" ] || continue
+            [ -z "$PRIMARY_META" ] && PRIMARY_META="$meta"
+            [[ "$meta" == *ksun-susfs-nomount* ]] && PRIMARY_META="$meta"
+            (
+              # shellcheck disable=SC1090
+              source "$meta"
+              REPORT="$(dirname "$meta")/build-reports/abi-gate.txt"
+              CHECKED="$(awk -F': ' '/^Symbols checked:/{print $2}' "$REPORT" 2>/dev/null || echo '?')"
+              printf '| `%s` | `%s` | `%s` | Android %s | `%s` | `%s` | %s symbols, 0 drift |\n' \
+                "${OS_PATCH_LEVEL:-?}" "${KERNEL_FULL_VER:-?}" "${VARIANT:-?}" "${OS_VERSION:-?}" \
+                "${STOCK_TAG:-branch-head}" "${APPLIED_CVE_COUNT:-0} CVEs" "$CHECKED"
+            ) >> /tmp/build_rows.md
+          done
+          BUILD_TABLE="$(cat /tmp/build_rows.md)"
+
+          if [ -n "$PRIMARY_META" ]; then
             # shellcheck disable=SC1090
-            source "$META"
+            source "$PRIMARY_META"
           fi
 
           TAG="${{ needs.validate.outputs.release_tag }}"
-          TITLE="NX789J Android 15/16 GKI ${KERNEL_FULL_VER:-6.6} (${TAG}) [Experimental]"
+          TITLE="NX789J Android 15/16 GKI 6.6 (${TAG}) [Experimental]"
           echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
 
           cat > release-notes.md <<EOF
-          ## Nubia RedMagic 10 Pro (NX789J / \`sun\` / \`aston\` / SM8750) — Android 15/16 GKI 6.6
+          ## Nubia RedMagic 10 Pro / 10S Pro (NX789J / NX789S / \`sun\` / \`aston\` / SM8750) — Android 15/16 GKI 6.6
 
-          > **Status: Experimental (CI Compiled & ABI Verified — Untested on Physical Hardware)**
-          > This release passed compilation and the strict zero-drift GKI KMI/ABI gate in CI, but has **not** yet been boot-tested on physical NX789J hardware. Back up your stock \`boot_a\` and \`boot_b\` partitions before flashing.
+          > **Status: Experimental (CI Compiled & Zero-Drift ABI Verified — Untested on Physical Hardware)**
+          > Every build in this release passed compilation and the strict zero-drift GKI KMI/ABI gate in CI (\`0\` missing symbols, \`0\` CRC mismatches against stock \`android/abi_gki_aarch64.stg\`), but has **not** yet been boot-tested on physical NX789J hardware. Back up your stock \`boot_a\` and \`boot_b\` partitions before flashing.
 
-          ### Build Provenance
-          - **Kernel Version:** \`${KERNEL_FULL_VER:-unknown}\` (\`android15-6.6-${OS_PATCH_LEVEL:-2025-07}\`, tag \`${STOCK_TAG:-n/a}\`, KMI gen \`${KMI_GEN:-8}\`, AVB OS \`Android ${OS_VERSION:-16}\`)
+          ### Included Builds
+
+          | Patch Level | Kernel | Variant | AVB OS | AOSP Tag | Security Backports | ABI Gate |
+          |---|---|---|---|---|---|---|
+          ${BUILD_TABLE}
+
+          ### Audited Component Provenance
           - **Compiler / LTO:** Android Clang 18 + **Clang ThinLTO (\`CONFIG_LTO_CLANG_THIN=y\`)** + CFI + SCS + PAC + MTE + KASAN HW-Tags + KFENCE + UBSAN Trap
-          - **Security Backports:** \`${APPLIED_CVE_COUNT:-0}\` additional 2025/2026 6.6 CVE patches applied (Binder UAFs, AF_UNIX MSG_OOB UAF, memfd W^X, eventpoll/futex/TCP/exFAT UAFs)
-          - **Kernel Banner:** \`${BUILT_UTS:-stock KMI}\`
-          - **AOSP Common Commit:** \`${KERNEL_SOURCE_COMMIT:-unknown}\`
-          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`, Android seccomp filters preserved)
-          - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`, release logging silenced, hardened fsnotify/uts/bootconfig/.bss)
-          - **NoMount (Hookless Prism VFS):** \`v${NOMOUNT_VERSION:-unknown}\` (exact pinned \`Bouteillepleine/NoMount-Suite\` commit \`${NOMOUNT_COMMIT:-n/a}\`, release printk & Netlink proto 29 cloaked)
-          - **Kernel Hiding Stack:** RCU-hardened \`_pathhide\` & \`_ghost\` + \`_hook\` (SUSFS dirty-edge parity + poison-input \`setxattr\`) (\`Bouteillepleine/kernel_patches\` commit \`${BP_PATCHES_COMMIT:-n/a}\`) + \`setprocattr\` timing equalisation + extended \`/proc/kallsyms\` hiding
+          - **KernelSU-Next:** \`${KSU_TAG:-dev}\` (version code \`${KSU_VERSION:-unknown}\`, UAPI \`v${KSU_UAPI_VERSION:-5}\`, commit \`${KSU_COMMIT:-n/a}\`, upstream \`dev\` base \`${KSU_UPSTREAM_BASE:-n/a}\`, lock-safe Android seccomp preservation)
+          - **SUSFS:** \`${SUSFS_VERSION:-v2.4.0}\` (\`gki-android15-6.6\` commit \`${SUSFS_COMMIT:-n/a}\`, release logging silenced, version-aware fsnotify/uts/bootconfig/.bss hardening)
+          - **NoMount (Hookless Prism VFS, \`ksun-susfs-nomount\` only):** \`v${NOMOUNT_VERSION:-1.36.14}\` (pinned \`Bouteillepleine/NoMount-Suite\` commit \`${NOMOUNT_COMMIT:-n/a}\`, release printk & Netlink proto 29 cloaked)
+          - **Kernel Hiding & Security Patches:** \`Bouteillepleine/kernel_patches\` commit \`${BP_PATCHES_COMMIT:-n/a}\` (\`_hook\` + RCU-hardened \`_pathhide\` & \`_ghost\`, 6.6 CVE backports, \`seq_lseek\` NULL guard) + \`setprocattr\` timing equalisation + extended \`/proc/kallsyms\` hiding
           - **Networking:** Default TCP congestion control **BBR** (\`CONFIG_DEFAULT_TCP_CONG="bbr"\`) + FQ
-          - **ABI / KMI Gate:** Passed (0 CRC mismatches, 0 missing symbols against \`android/abi_gki_aarch64.stg\`)
 
-          ### Integrated Hiding & Mountless Architecture
-          - **NoMount Prism VFS (\`CONFIG_NOMOUNT=y\`):** Mountless kernel VFS path redirection (\`vfs_map_meta_override\`, \`nm_inode_hidden_from_caller\`, \`FIONREAD\`/\`FIOQSIZE\`, flock EOF, open gate) eliminating overlayfs/bind-mount artifacts. Pair with the \`00_NoMount-Module\` metamodule from [\`Bouteillepleine/NoMount-Suite\`](https://github.com/Bouteillepleine/NoMount-Suite/releases).
-          - **\`_pathhide\` (Zero-Kconfig built-in):** Strips hidden mappings from \`/proc/<pid>/maps\`, \`smaps\`, \`smaps_rollup\`, \`numa_maps\`, \`map_files\`, \`pagemap\`, \`mincore(2)\`, and \`VmSize\`/\`VmPeak\`/\`statm\` accounting.
-          - **\`_ghost\` (Zero-Kconfig built-in):** Existence cloak across \`statx\`, \`statfs\`, \`access\`, \`open\`, \`O_PATH\`, \`ENOTDIR\` path traversal, \`linkat\`/\`renameat2\`/\`unlinkat\`, \`readlinkat\`, \`truncate\`/\`utimes\`/\`chmod\`/\`chown\`, all \`xattr\` syscalls, \`mountinfo\`/\`mounts\`/\`mountstats\`, UNIX sockets, \`getpriority\`/\`setpriority\`, and \`TracerPid\`.
-          - **\`_hook\` + \`setprocattr\` Timing Equalisation:** Masks dirty SELinux policy edges in \`security_compute_av_user()\`, filters UID-gated AVC audits, equalises \`selinuxfs\` poison-input and \`/proc/self/attr/current\` parse timing across both KernelSU-Next and SUSFS \`hooks.c\`.
-          - **Extended \`/proc/kallsyms\` Filtering:** Strips NoMount, \`_pathhide\`, \`_ghost\`, and \`_hook\` symbols alongside KernelSU-Next and SUSFS symbols at build time.
+          ### Which Build Matches Your Firmware?
+          Run \`adb shell uname -r\` on stock firmware before flashing:
+          - \`6.6.92-android15-8-...\` (RedMagicOS 11 / Android 16) -> flash \`6.6.92\` (\`2025-07\`)
+          - \`6.6.56-android15-8-...\` (RedMagicOS 10 / Android 15) -> flash \`6.6.56\` (\`2024-11\`)
+          - Choose \`KSUN_SUSFS_NOMOUNT\` for mountless Prism VFS + full cloaks, or \`KSUN_SUSFS\` for standard KernelSU-Next + SUSFS without NoMount.
 
           ### Flashing & Recovery
-          1. Back up your stock \`boot\` partition first.
-          2. Flash \`AK3_NX789J_*.zip\` via custom recovery or Kernel Flasher (preserves \`init_boot\`, \`vendor_boot\`, and \`dtbo\`, and writes an automatic backup of stock \`boot\` before flashing).
-          3. Do **not** run \`fastboot flash vbmeta --disable-verity --disable-verification\` on NX789J (known bootloader loop on RedMagic 10 Pro).
+          1. Back up your stock \`boot\` partition to PC first.
+          2. Flash \`AK3_NX789J_*.zip\` via custom recovery or Kernel Flasher (sets \`PATCH_VBMETA_FLAG=0\`, preserves \`init_boot\` / \`vendor_boot\` / \`dtbo\`, and writes a space- and size-verified backup of stock \`boot\` before flashing).
+          3. **NEVER** run \`fastboot flash vbmeta --disable-verity --disable-verification\` on NX789J (documented bootloader loop).
           4. Recovery: \`fastboot flash boot_a <stock_boot.img>\` (or \`boot_b\` matching your active slot).
 
           ### SHA-256 Checksums

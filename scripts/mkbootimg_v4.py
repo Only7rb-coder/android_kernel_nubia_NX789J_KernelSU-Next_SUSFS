@@ -22,6 +22,8 @@ BOOT_MAGIC = b"ANDROID!"
 HEADER_VERSION = 4
 HEADER_SIZE = 1584
 PAGE_SIZE = 4096
+DEFAULT_MAX_BOOT_SIZE = 100663296  # 96 MiB NX789J boot_a/b partition size
+AVB_FOOTER_RESERVE = 65536         # 64 KiB headroom for AVB hash footer
 
 
 def encode_os_version(os_version: str, os_patch_level: str) -> int:
@@ -48,10 +50,24 @@ def align_page(size: int) -> int:
     return 0 if rem == 0 else PAGE_SIZE - rem
 
 
-def pack_boot_v4(kernel_path: Path, output_path: Path, os_version: str, os_patch_level: str) -> None:
+def pack_boot_v4(
+    kernel_path: Path,
+    output_path: Path,
+    os_version: str,
+    os_patch_level: str,
+    max_size: int = DEFAULT_MAX_BOOT_SIZE,
+) -> None:
     kernel = kernel_path.read_bytes()
     if len(kernel) < 64 or kernel[56:60] != b"ARMd":
         raise ValueError(f"{kernel_path} does not have a valid ARM64 Linux Image magic (ARMd)")
+
+    pad = align_page(len(kernel))
+    total_raw_size = PAGE_SIZE + len(kernel) + pad
+    if max_size > 0 and total_raw_size + AVB_FOOTER_RESERVE > max_size:
+        raise ValueError(
+            f"Packed boot image ({total_raw_size} bytes + {AVB_FOOTER_RESERVE} AVB reserve) "
+            f"exceeds partition size limit ({max_size} bytes)!"
+        )
 
     os_ver_word = encode_os_version(os_version, os_patch_level)
     cmdline = b"\x00" * 1536
@@ -73,7 +89,6 @@ def pack_boot_v4(kernel_path: Path, output_path: Path, os_version: str, os_patch
     with output_path.open("wb") as fh:
         fh.write(header)
         fh.write(kernel)
-        pad = align_page(len(kernel))
         if pad:
             fh.write(b"\x00" * pad)
 
@@ -89,9 +104,15 @@ def main() -> int:
     parser.add_argument("output", type=Path, help="Output boot.img path")
     parser.add_argument("--os-version", default="", help="Header OS version (default: empty/0 per AOSP GKI v4)")
     parser.add_argument("--os-patch-level", default="", help="Header OS patch level YYYY-MM (default: empty/0)")
+    parser.add_argument(
+        "--max-size",
+        type=int,
+        default=DEFAULT_MAX_BOOT_SIZE,
+        help=f"Maximum target boot partition size in bytes (default: {DEFAULT_MAX_BOOT_SIZE}, 0 disables check)",
+    )
     args = parser.parse_args()
 
-    pack_boot_v4(args.kernel, args.output, args.os_version, args.os_patch_level)
+    pack_boot_v4(args.kernel, args.output, args.os_version, args.os_patch_level, args.max_size)
     return 0
 
 

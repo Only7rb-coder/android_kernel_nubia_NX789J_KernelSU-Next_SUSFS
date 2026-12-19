@@ -1,6 +1,10 @@
-# KernelSU-Next (Built-in GKI 2.0 / Inline Hooks) + SUSFS v2.4.0 + NoMount (Hookless Prism VFS) for NX789J (android15-6.6)
-# Note: _pathhide, _ghost, and _hook compile unconditionally via obj-y (no extra Kconfig symbols by design).
+# KernelSU-Next (Built-in GKI 2.0 / Inline Hooks) + SUSFS v2.4.0 for NX789J (android15-6.6)
+# Note: NoMount (CONFIG_NOMOUNT=y) is layered separately via config/nomount.fragment
+# for the ksun-susfs-nomount variant.
+
 CONFIG_KSU=y
+# CONFIG_KSU_DEBUG is not set
+
 CONFIG_KSU_SUSFS=y
 CONFIG_KSU_SUSFS_SUS_PATH=y
 CONFIG_KSU_SUSFS_SUS_MOUNT=y
@@ -11,10 +15,9 @@ CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
-CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y # nocheck
-CONFIG_NOMOUNT=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
 
-# Disable unused Samsung RKP/KDP/DEFEX bypass code on Qualcomm SM8750 (Nubia NX789J)
+# Disable unused Samsung RKP/KDP/DEFEX compatibility code on Qualcomm SM8750 (Nubia NX789J)
 # CONFIG_KSU_SAMSUNG_DEFEX is not set
 # CONFIG_KSU_SAMSUNG_KDP is not set
 # CONFIG_KSU_SAMSUNG_RKP is not set

@@ -1,0 +1,6 @@
+# NoMount Hookless Prism VFS engine for NX789J (android15-6.6)
+# Layered on top of config/nx789j_gki.fragment + config/ksun_susfs.fragment
+# for the ksun-susfs-nomount variant.
+# Note: Companion cloaks (_pathhide, _ghost, _hook) compile via obj-y with no Kconfig symbols.
+
+CONFIG_NOMOUNT=y

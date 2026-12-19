@@ -1,11 +1,11 @@
 ### AnyKernel3 Ramdisk Mod Script
 ## osm0sis @ xda-developers
-## Adapted for Nubia RedMagic 10 Pro (NX789J / NX789S / SM8750 / sun / aston) — Android 15/16 GKI 6.6
+## Adapted for Nubia RedMagic 10 Pro / 10S Pro (NX789J / NX789S / SM8750 / sun / aston) — Android 15/16 GKI 6.6
 
 ### AnyKernel setup
 # global properties
 properties() { '
-kernel.string=NX789J Android 15/16 GKI 6.6.92 (KSUN + SUSFS + NoMount)
+kernel.string=NX789J Android 15/16 GKI 6.6 (KSUN + SUSFS + NoMount)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -39,7 +39,9 @@ set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
 BLOCK=boot;
 IS_SLOT_DEVICE=auto;
 RAMDISK_COMPRESSION=auto;
-PATCH_VBMETA_FLAG=auto;
+# CRITICAL on NX789J: never patch vbmeta flags even if a prior Magisk install left
+# PATCHVBMETAFLAG=true (disabling vbmeta verification triggers a documented bootloader loop).
+PATCH_VBMETA_FLAG=0;
 NO_MAGISK_CHECK=1;
 
 # import functions/variables and setup patching (DO NOT REMOVE)
@@ -51,6 +53,7 @@ dev_model="$(getprop ro.product.model 2>/dev/null || true)"
 dev_name="$(getprop ro.product.device 2>/dev/null || true)"
 dev_platform="$(getprop ro.board.platform 2>/dev/null || true)"
 active_slot="${SLOT:-$(getprop ro.boot.slot_suffix 2>/dev/null || true)}"
+[ "$active_slot" = "_a" ] && other_slot="_b" || other_slot="_a"
 
 ui_print " "
 ui_print "  Device   : ${dev_model:-unknown} (${dev_name:-unknown} / ${dev_platform:-unknown})"
@@ -85,28 +88,42 @@ fi
 # Verify target device identity
 case "${dev_name}:${dev_platform}:${dev_model}" in
   *NX789J*|*NX789S*|*nx789j*|*nx789s*|*sun*|*aston*|*10\ Pro*|*10S\ Pro*)
-    ui_print "  Target   : RedMagic 10 Pro (NX789J / SM8750) verified"
+    ui_print "  Target   : RedMagic 10 Pro / 10S Pro (NX789J / SM8750) verified"
     ;;
   *)
     ui_print "  WARNING  : Non-NX789J prop detected; proceeding only because GKI 6.6.x matched."
     ;;
 esac
 
-# Automatic backup of original active boot partition before writing
-backup_dir=""
-for candidate in /sdcard/Download /data/media/0/Download /tmp; do
-  if [ -d "$candidate" ] && [ -w "$candidate" ]; then
-    backup_dir="$candidate"
-    break
-  fi
-done
-if [ -n "$backup_dir" ] && [ -n "$BLOCK" ] && [ -e "$BLOCK" ]; then
-  backup_file="${backup_dir}/NX789J_backup_boot${active_slot}_$(date +%Y%m%d_%H%M%S).img"
-  ui_print "  Backup   : Saving stock boot partition to $backup_file"
-  if dd if="$BLOCK" of="$backup_file" bs=4096 2>/dev/null; then
-    ui_print "  Backup   : OK ($(wc -c < "$backup_file" 2>/dev/null || echo '?') bytes)"
-  else
-    ui_print "  WARNING  : Could not write automatic backup to $backup_file (ensure you have a PC backup!)"
+# Automatic backup of original active boot partition before writing (with free-space & size verification)
+saved_backup=""
+if [ -n "$BLOCK" ] && [ -e "$BLOCK" ]; then
+  ts="$(date +%Y%m%d_%H%M%S)"
+  for candidate in /sdcard/Download /data/media/0/Download /tmp; do
+    [ -d "$candidate" ] && [ -w "$candidate" ] || continue
+    avail_kb="$(df -k "$candidate" 2>/dev/null | awk 'NR==2 {print $4}' | tr -dc '0-9' || true)"
+    if [ -n "$avail_kb" ] && [ "$avail_kb" -lt 102400 ]; then
+      ui_print "  Backup   : Skipping $candidate (only ${avail_kb} KiB free; need >= 100 MiB)"
+      continue
+    fi
+    backup_file="${candidate}/NX789J_backup_boot${active_slot}_${ts}.img"
+    ui_print "  Backup   : Saving stock boot partition to $backup_file"
+    if dd if="$BLOCK" of="$backup_file" bs=4096 2>/dev/null; then
+      bsize="$(wc -c < "$backup_file" 2>/dev/null | tr -dc '0-9' || echo 0)"
+      if [ "${bsize:-0}" -ge 16777216 ]; then
+        saved_backup="$backup_file"
+        ui_print "  Backup   : OK (${bsize} bytes)"
+        break
+      fi
+      ui_print "  WARNING  : Backup at $backup_file looks truncated (${bsize} bytes); removing and trying fallback"
+      rm -f "$backup_file"
+    else
+      ui_print "  WARNING  : Failed to write backup to $backup_file; cleaning up and trying fallback"
+      rm -f "$backup_file"
+    fi
+  done
+  if [ -z "$saved_backup" ]; then
+    ui_print "  WARNING  : Automatic on-device backup could not be saved — ensure you have a PC backup!"
   fi
 fi
 
@@ -124,7 +141,15 @@ fi
 
 ui_print " "
 ui_print "  Done! Reboot system and open KernelSU-Next Manager."
-ui_print "  Recovery : If bootloop occurs, flash your backed-up boot.img via:"
-ui_print "             fastboot flash boot${active_slot:-_a} <backup_boot.img>"
+ui_print "  Recovery :"
+if [ -n "$saved_backup" ]; then
+  ui_print "    Backup saved at : $saved_backup"
+  ui_print "    Pull to PC      : adb pull $saved_backup stock_boot${active_slot:-_a}.img"
+  ui_print "    Restore command : fastboot flash boot${active_slot:-_a} stock_boot${active_slot:-_a}.img"
+else
+  ui_print "    Restore command : fastboot flash boot${active_slot:-_a} <your_stock_boot.img>"
+fi
+ui_print "    Fallback slot   : fastboot --set-active=${other_slot#_}"
+ui_print "    NEVER disable vbmeta verification on NX789J (bootloader loop risk)."
 ui_print "  Repo     : https://github.com/Only7rb-coder/android_kernel_nubia_NX789J_KernelSU-Next_SUSFS"
 ui_print " "

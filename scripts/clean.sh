@@ -2,6 +2,9 @@
 # Safely clean build outputs (dist/) and optionally the synced AOSP workspace (--all) for NX789J.
 set -euo pipefail
 
+log()     { printf '[%s] %s\n' "$(date -u '+%H:%M:%S UTC')" "$*"; }
+log_err() { printf '[%s] ERROR: %s\n' "$(date -u '+%H:%M:%S UTC')" "$*" >&2; }
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${WORK_DIR:-$REPO_ROOT/work}"
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
@@ -21,28 +24,31 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --work-dir) WORK_DIR="$2"; shift 2 ;;
-    --out-dir) OUT_DIR="$2"; shift 2 ;;
-    --all) CLEAN_ALL="true"; shift ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "ERROR: Unknown option: $1" >&2; usage; exit 2 ;;
+    --work-dir) WORK_DIR="${2:?--work-dir requires a value}"; shift 2 ;;
+    --out-dir)  OUT_DIR="${2:?--out-dir requires a value}"; shift 2 ;;
+    --all)      CLEAN_ALL="true"; shift ;;
+    -h|--help)  usage; exit 0 ;;
+    *)          log_err "Unknown option: $1"; usage; exit 2 ;;
   esac
 done
 
-if [ -d "$OUT_DIR" ]; then
-  echo "[*] Removing build output directory: $OUT_DIR"
-  rm -rf "$OUT_DIR"
-else
-  echo "[*] Output directory already clean: $OUT_DIR"
-fi
+safe_rm_dir() {
+  local target="$1" label="$2" resolved
+  [ -d "$target" ] || { log "[*] ${label} already clean: $target"; return 0; }
+  resolved="$(cd "$target" && pwd)"
+  case "$resolved" in
+    "/"|"$HOME"|"$REPO_ROOT"|"/tmp"|"/var"|"/usr"|"/etc")
+      log_err "Refusing to remove protected path ($label): $resolved"
+      exit 1
+      ;;
+  esac
+  log "[*] Removing ${label}: $resolved"
+  rm -rf "$resolved"
+}
 
+safe_rm_dir "$OUT_DIR" "build output directory"
 if [ "$CLEAN_ALL" = "true" ]; then
-  if [ -d "$WORK_DIR" ]; then
-    echo "[*] Removing synced workspace directory: $WORK_DIR"
-    rm -rf "$WORK_DIR"
-  else
-    echo "[*] Workspace directory already clean: $WORK_DIR"
-  fi
+  safe_rm_dir "$WORK_DIR" "synced workspace directory"
 fi
 
-echo "[+] Cleanup complete."
+log "[+] Cleanup complete."

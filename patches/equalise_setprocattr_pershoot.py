@@ -212,7 +212,7 @@ def patch_selinux_inode_setxattr_poison(common_dir: str) -> None:
 \t\t\t\t     GFP_KERNEL);"""
 
     if old_block not in src:
-        print(f"[!] Expected selinux_inode_setxattr() early-return block not found in {target}; skipping")
+        print(f"[*] selinux_inode_setxattr() _hook early-return block not present in {target} (expected without _hook); skipping")
         return
     src = src.replace(old_block, new_block, 1)
     with open(target, "w", encoding="utf-8") as fh:

@@ -3,13 +3,15 @@
 
 Applies anchor-checked, idempotent kernel C fixes across:
 1. fs/susfs.c:
-   - Fixes fsnotify_mark/group slab leak & error cleanup in susfs_sdcard_monitor_fn().
+   - Fixes fsnotify_mark/group slab leak & error cleanup in susfs_sdcard_monitor_fn()
+     (version-aware for both susfs_fsnotify_group/susfs_watch_dir_data_media_0 and legacy g/g_watch).
    - Shrinks static hash tables (SUS_AVD_ALLOWED_HLIST 16->10, SUS_KSTAT_HLIST 14->10,
      OPEN_REDIRECT_HLIST 14->10) saving ~744 KiB static .bss RAM.
    - Caps SUS_AVD_ALLOWED_HLIST at 4096 entries and uses GFP_KERNEL under mutex.
    - Snapshots utsname() under down_read(&uts_sem) and fixes off-by-one strscpy length
      in susfs_set_uname().
-   - Serializes lazy fake_cmdline_or_bootconfig allocation with a mutex + smp_store_release.
+   - Serializes lazy fake_cmdline_or_bootconfig allocation with a mutex + smp_store_release
+     and pairs the reader with smp_load_acquire + NULL guard.
    - Zeroes wd->kpath after path_put() on error paths and disables the sdcard static key
      if susfs_sdcard_monitor_fn() exits early.
 2. drivers/kernelsu/supercall/supercall.c:
@@ -48,26 +50,37 @@ def patch_susfs(common_dir: str) -> None:
 
     # 1a. fsnotify_mark/group lifetime & cleanup
     if "NX789J_AUDIT_SUSFS_FSNOTIFY_FIXED" not in src:
-        old_cleanup = """\tgrp = xchg(&g, NULL);
+        # Upstream SUSFS >= 5391c3b renamed g -> susfs_fsnotify_group and
+        # g_watch -> susfs_watch_dir_data_media_0; support both cleanly.
+        if "xchg(&susfs_fsnotify_group, NULL)" in src:
+            grp_var = "susfs_fsnotify_group"
+            watch_var = "susfs_watch_dir_data_media_0"
+        elif "xchg(&g, NULL)" in src:
+            grp_var = "g"
+            watch_var = "g_watch"
+        else:
+            raise SystemExit("ERROR: Expected susfs_sdcard_cleanup_fn() block not found in fs/susfs.c")
+
+        old_cleanup = f"""\tgrp = xchg(&{grp_var}, NULL);
 \tif (grp)
 \t\tfsnotify_destroy_group(grp);"""
 
-        new_cleanup = """\t/* NX789J_AUDIT_SUSFS_FSNOTIFY_FIXED */
-\t{
-\t\tstruct fsnotify_mark *mark = xchg(&g_watch.mark, NULL);
-\t\tgrp = xchg(&g, NULL);
-\t\tif (grp) {
-\t\t\tif (mark) {
+        new_cleanup = f"""\t/* NX789J_AUDIT_SUSFS_FSNOTIFY_FIXED */
+\t{{
+\t\tstruct fsnotify_mark *mark = xchg(&{watch_var}.mark, NULL);
+\t\tgrp = xchg(&{grp_var}, NULL);
+\t\tif (grp) {{
+\t\t\tif (mark) {{
 \t\t\t\tfsnotify_destroy_mark(mark, grp);
 \t\t\t\tfsnotify_put_mark(mark);
-\t\t\t}
+\t\t\t}}
 \t\t\tfsnotify_wait_marks_destroyed();
 \t\t\tfsnotify_destroy_group(grp);
-\t\t}
-\t}"""
+\t\t}}
+\t}}"""
 
         if old_cleanup not in src:
-            raise SystemExit("ERROR: Expected susfs_sdcard_cleanup_fn() block not found in fs/susfs.c")
+            raise SystemExit(f"ERROR: Expected susfs_sdcard_cleanup_fn() block ({grp_var}) not found in fs/susfs.c")
         src = src.replace(old_cleanup, new_cleanup, 1)
 
         old_ops = """static const struct fsnotify_ops fsnotify_ops = {
@@ -88,39 +101,39 @@ static const struct fsnotify_ops fsnotify_ops = {
             raise SystemExit("ERROR: Expected fsnotify_ops definition not found in fs/susfs.c")
         src = src.replace(old_ops, new_ops, 1)
 
-        old_mon = """\tif (IS_ERR(g)) {
-\t\treturn PTR_ERR(g);
-\t}
+        old_mon = f"""\tif (IS_ERR({grp_var})) {{
+\t\treturn PTR_ERR({grp_var});
+\t}}
 
-\tret = watch_one_dir(&g_watch);
+\tret = watch_one_dir(&{watch_var});
 
 \tSUSFS_LOGI("ret: %d\\n", ret);
 
 \treturn 0;"""
 
-        new_mon = """\tif (IS_ERR(g)) {
-\t\tint err = PTR_ERR(g);
-\t\tg = NULL;
+        new_mon = f"""\tif (IS_ERR({grp_var})) {{
+\t\tint err = PTR_ERR({grp_var});
+\t\t{grp_var} = NULL;
 \t\tif (static_key_enabled(&susfs_is_sdcard_android_data_not_decrypted))
 \t\t\tstatic_branch_disable(&susfs_is_sdcard_android_data_not_decrypted);
 \t\treturn err;
-\t}
+\t}}
 
-\tret = watch_one_dir(&g_watch);
-\tif (ret) {
-\t\tstruct fsnotify_group *grp = xchg(&g, NULL);
+\tret = watch_one_dir(&{watch_var});
+\tif (ret) {{
+\t\tstruct fsnotify_group *grp = xchg(&{grp_var}, NULL);
 \t\tif (grp)
 \t\t\tfsnotify_destroy_group(grp);
 \t\tif (static_key_enabled(&susfs_is_sdcard_android_data_not_decrypted))
 \t\t\tstatic_branch_disable(&susfs_is_sdcard_android_data_not_decrypted);
-\t}
+\t}}
 
 \tSUSFS_LOGI("ret: %d\\n", ret);
 
 \treturn ret;"""
 
         if old_mon not in src:
-            raise SystemExit("ERROR: Expected susfs_sdcard_monitor_fn() tail not found in fs/susfs.c")
+            raise SystemExit(f"ERROR: Expected susfs_sdcard_monitor_fn() tail ({grp_var}) not found in fs/susfs.c")
         src = src.replace(old_mon, new_mon, 1)
 
     # 1b. Static .bss hash table sizing, AVD rule cap + GFP_KERNEL, uname uts_sem,
@@ -395,6 +408,25 @@ static const struct fsnotify_ops fsnotify_ops = {
             raise SystemExit("ERROR: susfs_set_cmdline_or_bootconfig() anchor not found in fs/susfs.c")
         src = src.replace(old_bc_body, new_bc_body, 1)
 
+        old_bc_reader = """\tdo {
+\t\tseq = read_seqbegin(&susfs_fake_cmdline_or_bootconfig_seqlock);
+\t\tstrscpy(buf, fake_cmdline_or_bootconfig, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE);
+\t} while (read_seqretry(&susfs_fake_cmdline_or_bootconfig_seqlock, seq));"""
+
+        new_bc_reader = """\t{
+\t\tchar *bc_src = smp_load_acquire(&fake_cmdline_or_bootconfig);
+\t\tif (!bc_src) {
+\t\t\tkfree(buf);
+\t\t\treturn;
+\t\t}
+\t\tdo {
+\t\t\tseq = read_seqbegin(&susfs_fake_cmdline_or_bootconfig_seqlock);
+\t\t\tstrscpy(buf, bc_src, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE);
+\t\t} while (read_seqretry(&susfs_fake_cmdline_or_bootconfig_seqlock, seq));
+\t}"""
+        if old_bc_reader in src:
+            src = src.replace(old_bc_reader, new_bc_reader, 1)
+
         old_wd_err1 = """\tif (!wd->inode) {
 \t\tSUSFS_LOGE("wd->inode is NULL\\n");
 \t\tpath_put(&wd->kpath);
@@ -559,15 +591,25 @@ def patch_ksun_seccomp_preserve(ksun_dir: str) -> None:
         "setns", "unshare", "mount", "umount2",
         "pivot_root", "chroot",
         "setgid", "setuid", "setresgid", "setresuid", "setgroups",
+        "capset", "syslog",
+    )
+    optional_syscalls = (
+        "fsopen", "fsconfig", "fsmount", "move_mount", "open_tree", "mount_setattr",
     )
     block_tpl = "\n".join(
         [
-            "{i}if (current->seccomp.mode == SECCOMP_MODE_FILTER &&",
-            "{i}    current->seccomp.filter) {{",
+            "{i}if (current->sighand) {{",
             "{i}    spin_lock_irq(&current->sighand->siglock);",
+            "{i}    if (current->seccomp.mode == SECCOMP_MODE_FILTER &&",
+            "{i}        current->seccomp.filter) {{",
         ]
-        + [f"{{i}}    ksu_seccomp_allow_cache(current->seccomp.filter, __NR_{nr});" for nr in syscalls]
+        + [f"{{i}}        ksu_seccomp_allow_cache(current->seccomp.filter, __NR_{nr});" for nr in syscalls]
         + [
+            f"#ifdef __NR_{nr}\n{{i}}        ksu_seccomp_allow_cache(current->seccomp.filter, __NR_{nr});\n#endif"
+            for nr in optional_syscalls
+        ]
+        + [
+            "{i}    }}",
             "{i}    spin_unlock_irq(&current->sighand->siglock);",
             "{i}}}",
         ]
@@ -669,6 +711,9 @@ def patch_selinux_dirty_edges(common_dir: str) -> None:
     src = open(svc_c, "r", encoding="utf-8").read()
     if "selinux_mask_dirty_edges" in src:
         print("[*] SELinux dirty-edge helper already applied in services.c")
+        return
+    if "dirty_edges" not in src:
+        print("[*] _hook dirty_edges block not present in services.c (NoMount/_hook disabled); skipping")
         return
 
     helper = """static inline void selinux_mask_dirty_edges(struct policydb *policydb,
