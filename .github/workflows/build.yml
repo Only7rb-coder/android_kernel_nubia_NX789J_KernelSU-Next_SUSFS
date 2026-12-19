@@ -344,7 +344,7 @@ jobs:
         run: |
           set -euo pipefail
           REPORT_COUNT=0
-          for meta in release-artifacts/*/build_metadata.env; do
+          while IFS= read -r meta; do
             [ -f "$meta" ] || continue
             ART_DIR="$(dirname "$meta")"
             REPORT="$ART_DIR/build-reports/abi-gate.txt"
@@ -367,7 +367,7 @@ jobs:
             }
             REPORT_COUNT=$((REPORT_COUNT + 1))
             echo "[+] Verified zero-drift ABI gate PASSED: $(basename "$ART_DIR")"
-          done
+          done < <(find release-artifacts -type f -name 'build_metadata.env' | sort)
           [ "$REPORT_COUNT" -gt 0 ] || { echo "ERROR: No build artifacts found to release!" >&2; exit 1; }
 
       - name: Assemble Release Assets & Notes
@@ -377,11 +377,11 @@ jobs:
           set -euo pipefail
           mkdir -p release-files
           find release-artifacts -type f \( -name '*.zip' -o -name '*.img' -o -name 'Image_*.gz' \) -exec cp {} release-files/ \;
-          for report in release-artifacts/*/build-reports/abi-gate.txt; do
+          while IFS= read -r report; do
             [ -f "$report" ] || continue
             ART_DIR="$(basename "$(dirname "$(dirname "$report")")")"
             cp "$report" "release-files/abi-gate-${ART_DIR}.txt"
-          done
+          done < <(find release-artifacts -type f -path '*/build-reports/abi-gate.txt' | sort)
 
           (
             cd release-files
@@ -390,7 +390,8 @@ jobs:
 
           BUILD_TABLE=""
           PRIMARY_META=""
-          for meta in release-artifacts/*/build_metadata.env; do
+          rm -f /tmp/build_rows.md
+          while IFS= read -r meta; do
             [ -f "$meta" ] || continue
             [ -z "$PRIMARY_META" ] && PRIMARY_META="$meta"
             [[ "$meta" == *ksun-susfs-nomount* ]] && PRIMARY_META="$meta"
@@ -403,7 +404,7 @@ jobs:
                 "${OS_PATCH_LEVEL:-?}" "${KERNEL_FULL_VER:-?}" "${VARIANT:-?}" "${OS_VERSION:-?}" \
                 "${STOCK_TAG:-branch-head}" "${APPLIED_CVE_COUNT:-0} CVEs" "$CHECKED"
             ) >> /tmp/build_rows.md
-          done
+          done < <(find release-artifacts -type f -name 'build_metadata.env' | sort)
           BUILD_TABLE="$(cat /tmp/build_rows.md)"
 
           if [ -n "$PRIMARY_META" ]; then

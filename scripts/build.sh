@@ -324,17 +324,29 @@ if [ "$VARIANT" = "ksun-susfs-nomount" ] || [ "$VARIANT" = "ksun-susfs" ]; then
   log "[+] KernelSU-Next commit : ${KSU_RESOLVED_COMMIT:0:12} (upstream dev base ${KSU_UPSTREAM_BASE:0:12})"
   log "[+] KernelSU-Next version: ${KSU_VERSION} (tag ${KSU_TAG})"
 
-  # Kbuild wraps $(KSU_VERSION_TAG) in \"...\" itself, so assign unquoted values here
+  # Inject deterministic KSU_GIT_VERSION / KSU_GIT_TAG BEFORE `ifdef KSU_GIT_VERSION_VALID`
+  # so Kleaf's sandboxed build (without .git) compiles the exact -DKSU_VERSION and
+  # -DKSU_VERSION_TAG into ccflags-y instead of falling back to 1 / v0.0.1.
   KBUILD="$KSUN_DIR/kernel/Kbuild"
   if [ -f "$KBUILD" ] && ! grep -q '^# NX789J CI: deterministic KSU_VERSION' "$KBUILD"; then
-    {
-      echo ""
-      echo "# NX789J CI: deterministic KSU_VERSION"
-      echo "KSU_VERSION := ${KSU_VERSION}"
-      echo "KSU_VERSION_FALLBACK := ${KSU_VERSION}"
-      echo "KSU_VERSION_TAG := ${KSU_TAG}"
-      echo "KSU_VERSION_TAG_FALLBACK := ${KSU_TAG}"
-    } >> "$KBUILD"
+    python3 - "$KBUILD" "$KSU_COUNT" "$KSU_TAG" <<'PY'
+import sys
+from pathlib import Path
+
+kbuild = Path(sys.argv[1])
+ksu_count, ksu_tag = sys.argv[2], sys.argv[3]
+src = kbuild.read_text(encoding="utf-8")
+block = (
+    "# NX789J CI: deterministic KSU_VERSION\n"
+    f"KSU_GIT_VERSION := {ksu_count}\n"
+    f"KSU_GIT_TAG := {ksu_tag}\n"
+    "KSU_GIT_VERSION_VALID := 1\n\n"
+)
+anchor = "ifdef KSU_GIT_VERSION_VALID\n"
+if anchor not in src:
+    raise SystemExit("ERROR: ifdef KSU_GIT_VERSION_VALID anchor not found in Kbuild")
+kbuild.write_text(src.replace(anchor, block + anchor, 1), encoding="utf-8")
+PY
   fi
 
   # Align KernelSU-Next UAPI version with released Manager APK when requested
