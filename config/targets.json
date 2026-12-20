@@ -9,6 +9,9 @@
       "2024-11": {
         "os": "RedMagicOS 10 (Android 15)",
         "uname": "6.6.56-android15-8-g38447e018c92-ab12829524-4k",
+        "scmversion": "-g38447e018c92-ab12829524",
+        "build_epoch": 1734631126,
+        "build_timestamp": "Thu Dec 19 17:58:46 UTC 2024",
         "aosp_tag": "android15-6.6-2024-11_r7",
         "aosp_commit": "38447e018c92f6ae182067a02a6954fa92b33a73",
         "expected_sublevel": "56"
@@ -117,6 +120,10 @@
       "date": "2024-11",
       "sublevel": "56",
       "aosp_tag": "android15-6.6-2024-11_r7",
+      "stock_uname": "6.6.56-android15-8-g38447e018c92-ab12829524-4k",
+      "stock_scmversion": "-g38447e018c92-ab12829524",
+      "stock_build_epoch": 1734631126,
+      "stock_build_timestamp": "Thu Dec 19 17:58:46 UTC 2024",
       "os_version": "15",
       "label": "stock-rmos10-baseline",
       "notes": "LOCKED exact stock RedMagicOS 10 (Android 15) NX789J GKI baseline (6.6.56-android15-8-g38447e018c92-ab12829524-4k)"

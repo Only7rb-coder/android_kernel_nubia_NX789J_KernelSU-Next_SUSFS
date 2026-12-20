@@ -132,13 +132,25 @@ cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 date = sys.argv[2]
 tag = ""
 os_ver = "15"
+stock_uname = ""
+stock_scmversion = ""
+stock_epoch = ""
+stock_timestamp = ""
 for t in cfg.get("targets", []):
     if t.get("date") == date:
         tag = t.get("aosp_tag", "")
         os_ver = t.get("os_version", os_ver)
+        stock_uname = t.get("stock_uname", "")
+        stock_scmversion = t.get("stock_scmversion", "")
+        stock_epoch = str(t.get("stock_build_epoch", ""))
+        stock_timestamp = t.get("stock_build_timestamp", "")
         break
 print(f"DEFAULT_STOCK_TAG={shlex.quote(tag)}")
 print(f"OS_VERSION={shlex.quote(os_ver)}")
+print(f"STOCK_UNAME={shlex.quote(stock_uname)}")
+print(f"STOCK_SCMVERSION={shlex.quote(stock_scmversion)}")
+print(f"STOCK_BUILD_EPOCH={shlex.quote(stock_epoch)}")
+print(f"STOCK_BUILD_TIMESTAMP={shlex.quote(stock_timestamp)}")
 PY
 )"
 [ -n "$STOCK_TAG" ] || STOCK_TAG="$DEFAULT_STOCK_TAG"
@@ -196,19 +208,27 @@ KERNEL_SOURCE_COMMIT="$(git -C "$COMMON" rev-parse HEAD 2>/dev/null || echo unkn
 log "[+] Verified exact stock GKI baseline: ${KERNEL_FULL_VER} (${GKI_FAMILY}, KMI=${KMI_GEN:-unknown}, commit=${KERNEL_SOURCE_COMMIT:0:12})"
 
 # 3. Deterministic build timestamp from AOSP common commit
-COMMIT_EPOCH="$(git -C "$COMMON" log -1 --pretty=%ct 2>/dev/null || true)"
-if [[ "$COMMIT_EPOCH" =~ ^[0-9]+$ ]] && [ "$COMMIT_EPOCH" -gt 0 ]; then
-  export SOURCE_DATE_EPOCH="$COMMIT_EPOCH"
+if [[ "${STOCK_BUILD_EPOCH:-}" =~ ^[0-9]+$ ]] && [ "$STOCK_BUILD_EPOCH" -gt 0 ]; then
+  export SOURCE_DATE_EPOCH="$STOCK_BUILD_EPOCH"
 else
-  export SOURCE_DATE_EPOCH="$(date -u -d "${OS_PATCH_LEVEL}-05 04:20:00 UTC" +%s)"
+  COMMIT_EPOCH="$(git -C "$COMMON" log -1 --pretty=%ct 2>/dev/null || true)"
+  if [[ "$COMMIT_EPOCH" =~ ^[0-9]+$ ]] && [ "$COMMIT_EPOCH" -gt 0 ]; then
+    export SOURCE_DATE_EPOCH="$COMMIT_EPOCH"
+  else
+    export SOURCE_DATE_EPOCH="$(date -u -d "${OS_PATCH_LEVEL}-05 04:20:00 UTC" +%s)"
+  fi
 fi
-export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}")"
+if [ -n "${STOCK_BUILD_TIMESTAMP:-}" ]; then
+  export KBUILD_BUILD_TIMESTAMP="$STOCK_BUILD_TIMESTAMP"
+else
+  export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}")"
+fi
 export KBUILD_BUILD_USER="kleaf"
 export KBUILD_BUILD_HOST="build-host"
 export KBUILD_BUILD_VERSION="1"
 export GIT_AUTHOR_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%dT%H:%M:%SZ')"
 export GIT_COMMITTER_DATE="$GIT_AUTHOR_DATE"
-log "[*] Build timestamp: $KBUILD_BUILD_TIMESTAMP (epoch=$SOURCE_DATE_EPOCH)"
+log "[*] Stock identity : uname=${STOCK_UNAME:-6.6.56} | date=${KBUILD_BUILD_TIMESTAMP} (epoch=${SOURCE_DATE_EPOCH})"
 
 # 4. Host GLIBC >= 2.38 resolve_btfids fix
 GLIBC_VER="$(ldd --version 2>/dev/null | head -n1 | awk '{print $NF}' || echo 0)"
@@ -608,7 +628,18 @@ if grep -q 'protected_module_names_list' common/BUILD.bazel; then
   perl -pi -e 's/^\s*protected_module_names_list\s*=\s*":[A-Za-z0-9_]*_protected_module_names",\s*$//;' common/BUILD.bazel
 fi
 if [ -f build/kernel/kleaf/impl/stamp.bzl ]; then
-  sed -i '/stable_scmversion_cmd/s/-maybe-dirty//g' build/kernel/kleaf/impl/stamp.bzl
+  if [ -z "$BRAND_NAME" ] && [ -n "${STOCK_SCMVERSION:-}" ]; then
+    # Stamp exact stock GKI scmversion (-g38447e018c92-ab12829524) so Kleaf builds
+    # literally 6.6.56-android15-8-g38447e018c92-ab12829524-4k without -dirty or SHA drift.
+    sed -i "/stable_scmversion_cmd/s|-maybe-dirty|${STOCK_SCMVERSION}|g" build/kernel/kleaf/impl/stamp.bzl
+    grep -Fq -- "$STOCK_SCMVERSION" build/kernel/kleaf/impl/stamp.bzl || {
+      log_err "Failed to stamp stock scmversion '${STOCK_SCMVERSION}' into build/kernel/kleaf/impl/stamp.bzl"
+      exit 1
+    }
+    log "[+] Stamped exact stock scmversion in Kleaf stamp.bzl: ${STOCK_SCMVERSION}"
+  else
+    sed -i '/stable_scmversion_cmd/s/-maybe-dirty//g' build/kernel/kleaf/impl/stamp.bzl
+  fi
 fi
 sed -i 's/-dirty//' common/scripts/setlocalversion
 
@@ -657,23 +688,31 @@ fi
 cp "$CONFIG_OUT" "$OUT_DIR/built.config"
 
 # 10. Post-build verification & strict zero-drift ABI gate against 6.6.56 abi_gki_aarch64.stg
-bash "$REPO_ROOT/scripts/verify.sh" \
-  --post-build \
-  --kernel-ws "$KERNEL_WS" \
-  --image "$IMAGE_PATH" \
-  --config "$CONFIG_OUT" \
-  --fragment "$FRAG_FILE" \
-  --variant "$VARIANT" \
+VERIFY_ARGS=(
+  --post-build
+  --kernel-ws "$KERNEL_WS"
+  --image "$IMAGE_PATH"
+  --config "$CONFIG_OUT"
+  --fragment "$FRAG_FILE"
+  --variant "$VARIANT"
   --out-dir "$OUT_DIR"
+  --expected-date "$KBUILD_BUILD_TIMESTAMP"
+)
+if [ -z "$BRAND_NAME" ] && [ -n "${STOCK_UNAME:-}" ]; then
+  VERIFY_ARGS+=(--expected-uts "$STOCK_UNAME")
+fi
+bash "$REPO_ROOT/scripts/verify.sh" "${VERIFY_ARGS[@]}"
 
 BUILT_UTS="$(strings "$IMAGE_PATH" | grep -E "^Linux version ${K_VER}\.${K_PATCH}\." | head -n1 || true)"
 log "[+] Built kernel banner: ${BUILT_UTS:-unknown}"
 
 # 11. Package AnyKernel3 ZIP, Image.gz, AVB v4 boot.img, and SHA256SUMS.txt
+BUILT_UNAME="$(printf '%s\n' "$BUILT_UTS" | awk '{print $3}')"
 bash "$REPO_ROOT/scripts/package.sh" \
   --image "$IMAGE_PATH" \
   --out-dir "$OUT_DIR" \
   --kernel-ver "$KERNEL_FULL_VER" \
+  --kernel-uname "${BUILT_UNAME:-$STOCK_UNAME}" \
   --variant "$VARIANT" \
   --patch-level "$OS_PATCH_LEVEL" \
   --os-version "$OS_VERSION" \

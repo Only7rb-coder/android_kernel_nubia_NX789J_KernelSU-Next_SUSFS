@@ -16,6 +16,7 @@ BOOT_PART_SIZE=100663296
 IMAGE_PATH=""
 OUT_DIR=""
 KERNEL_FULL_VER=""
+KERNEL_UNAME=""
 VARIANT="ksun-susfs"
 OS_PATCH_LEVEL="2024-11"
 OS_VERSION="15"
@@ -32,6 +33,7 @@ while [[ $# -gt 0 ]]; do
     --image)            IMAGE_PATH="${2:?--image requires a value}"; shift 2 ;;
     --out-dir)          OUT_DIR="${2:?--out-dir requires a value}"; shift 2 ;;
     --kernel-ver)       KERNEL_FULL_VER="${2:?--kernel-ver requires a value}"; shift 2 ;;
+    --kernel-uname)     KERNEL_UNAME="${2?--kernel-uname requires a value}"; shift 2 ;;
     --variant)          VARIANT="${2:?--variant requires a value}"; shift 2 ;;
     --patch-level)      OS_PATCH_LEVEL="${2:?--patch-level requires a value}"; shift 2 ;;
     --os-version)       OS_VERSION="${2?--os-version requires a value}"; shift 2 ;;
@@ -90,7 +92,7 @@ sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_STRING}|" "$WORK/ak3/anykern
 
 {
   echo "Device   : Nubia RedMagic 10 Pro (NX789J / NX789S / SM8750 / sun)"
-  echo "Kernel   : ${KERNEL_FULL_VER}-android15 (${OS_PATCH_LEVEL} / android15-6.6-2024-11_r7, 4K GKI)"
+  echo "Kernel   : ${KERNEL_UNAME:-${KERNEL_FULL_VER}-android15-8-g38447e018c92-ab12829524-4k}"
   echo "Variant  : ${TAG_SUFFIX}"
   if [ "$VARIANT" = "ksun-only" ]; then
     echo "KSU-Next : ${KSU_TAG:-dev} (code ${KSU_VERSION:-unknown}, UAPI v${KSU_UAPI_VERSION:-5}, Pure Kprobes/LSM — Most Stable)"
@@ -108,8 +110,10 @@ sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_STRING}|" "$WORK/ak3/anykern
     echo "Root     : None (Pure Stock AOSP 6.6.56 Vanilla GKI)"
   fi
   echo "PM Fix   : s2idle wake-storm guard + seq_lseek NULL guard + 6.6 CVE backports"
-  if [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]]; then
-    echo "Built    : $(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M UTC')"
+  if [ -n "${KBUILD_BUILD_TIMESTAMP:-}" ]; then
+    echo "Built    : ${KBUILD_BUILD_TIMESTAMP}"
+  elif [[ "${SOURCE_DATE_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+    echo "Built    : $(LC_ALL=C date -u -d "@${SOURCE_DATE_EPOCH}")"
   else
     echo "Built    : $(LC_ALL=C date -u '+%Y-%m-%d %H:%M UTC')"
   fi

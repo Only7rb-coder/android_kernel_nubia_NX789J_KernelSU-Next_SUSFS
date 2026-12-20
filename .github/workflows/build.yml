@@ -379,7 +379,7 @@ jobs:
           while IFS= read -r meta; do
             [ -f "$meta" ] || continue
             [ -z "$PRIMARY_META" ] && PRIMARY_META="$meta"
-            [[ "$meta" == *ksun-susfs ]] && PRIMARY_META="$meta"
+            [[ "$meta" == *2024-11-ksun-susfs/build_metadata.env ]] && PRIMARY_META="$meta"
             (
               # shellcheck disable=SC1090
               source "$meta"

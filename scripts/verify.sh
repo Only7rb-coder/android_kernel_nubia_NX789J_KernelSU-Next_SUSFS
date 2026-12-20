@@ -14,27 +14,31 @@ CONFIG_OUT=""
 FRAG_FILE=""
 VARIANT="ksun-susfs"
 OUT_DIR=""
+EXPECTED_UTS=""
+EXPECTED_DATE=""
 
 usage() {
   cat <<'EOF'
 Usage:
   scripts/verify.sh --static
-  scripts/verify.sh --post-build --kernel-ws <dir> --image <Image> --config <.config> --fragment <frag> --variant <ksun-susfs|ksun-only|ksun-susfs-nomount|vanilla> --out-dir <dir>
+  scripts/verify.sh --post-build --kernel-ws <dir> --image <Image> --config <.config> --fragment <frag> --variant <ksun-susfs|ksun-only|ksun-susfs-nomount|vanilla> --out-dir <dir> [--expected-uts <uname>] [--expected-date <timestamp>]
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --static)     MODE="static"; shift ;;
-    --post-build) MODE="post-build"; shift ;;
-    --kernel-ws)  KERNEL_WS="${2:?--kernel-ws requires a value}"; shift 2 ;;
-    --image)      IMAGE_PATH="${2:?--image requires a value}"; shift 2 ;;
-    --config)     CONFIG_OUT="${2:?--config requires a value}"; shift 2 ;;
-    --fragment)   FRAG_FILE="${2:?--fragment requires a value}"; shift 2 ;;
-    --variant)    VARIANT="${2:?--variant requires a value}"; shift 2 ;;
-    --out-dir)    OUT_DIR="${2:?--out-dir requires a value}"; shift 2 ;;
-    -h|--help)    usage; exit 0 ;;
-    *)            log_err "Unknown option: $1"; usage; exit 2 ;;
+    --static)        MODE="static"; shift ;;
+    --post-build)    MODE="post-build"; shift ;;
+    --kernel-ws)     KERNEL_WS="${2:?--kernel-ws requires a value}"; shift 2 ;;
+    --image)         IMAGE_PATH="${2:?--image requires a value}"; shift 2 ;;
+    --config)        CONFIG_OUT="${2:?--config requires a value}"; shift 2 ;;
+    --fragment)      FRAG_FILE="${2:?--fragment requires a value}"; shift 2 ;;
+    --variant)       VARIANT="${2:?--variant requires a value}"; shift 2 ;;
+    --out-dir)       OUT_DIR="${2:?--out-dir requires a value}"; shift 2 ;;
+    --expected-uts)  EXPECTED_UTS="${2?--expected-uts requires a value}"; shift 2 ;;
+    --expected-date) EXPECTED_DATE="${2?--expected-date requires a value}"; shift 2 ;;
+    -h|--help)       usage; exit 0 ;;
+    *)               log_err "Unknown option: $1"; usage; exit 2 ;;
   esac
 done
 
@@ -63,6 +67,10 @@ targets = cfg.get("targets", [])
 assert len(targets) == 1 and targets[0]["date"] == "2024-11", "targets must be locked strictly to 2024-11 (6.6.56)"
 assert targets[0]["sublevel"] == "56", "Expected exact sublevel 56"
 assert targets[0]["aosp_tag"] == "android15-6.6-2024-11_r7", "Expected tag android15-6.6-2024-11_r7"
+assert targets[0].get("stock_uname") == "6.6.56-android15-8-g38447e018c92-ab12829524-4k", "Expected exact stock_uname"
+assert targets[0].get("stock_scmversion") == "-g38447e018c92-ab12829524", "Expected exact stock_scmversion"
+assert targets[0].get("stock_build_epoch") == 1734631126, "Expected exact stock_build_epoch 1734631126"
+assert targets[0].get("stock_build_timestamp") == "Thu Dec 19 17:58:46 UTC 2024", "Expected exact stock_build_timestamp"
 
 sha40 = re.compile(r"^[0-9a-f]{40}$")
 pins = cfg.get("pinned_components", {})
@@ -156,14 +164,24 @@ run_post_build() {
   [ -n "$OUT_DIR" ] || { log_err "--out-dir required"; exit 2; }
 
   # 1. Verify ARM64 Linux Image magic ('ARMd' at offset 56) & exact 6.6.56 banner
-  python3 - "$IMAGE_PATH" <<'PY'
-import sys
+  python3 - "$IMAGE_PATH" "$EXPECTED_UTS" "$EXPECTED_DATE" <<'PY'
+import re, sys
 data = open(sys.argv[1], "rb").read()
+expected_uts = sys.argv[2]
+expected_date = sys.argv[3]
 if len(data) < 64 or data[56:60] != b"ARMd":
     sys.exit("ERROR: Built Image failed ARM64 Linux header magic check (expected 'ARMd' at offset 56)")
-if b"Linux version 6.6.56-" not in data:
+m = re.search(rb"Linux version 6\.6\.56-[^\x00\r\n]+", data)
+if not m:
     sys.exit("ERROR: Built Image does not contain exact stock banner 'Linux version 6.6.56-'!")
-print("[+] ARM64 Linux Image magic (ARMd) and exact 6.6.56 kernel version verified")
+banner = m.group(0).decode("ascii", errors="replace")
+if "-dirty" in banner or "-maybe-dirty" in banner:
+    sys.exit(f"ERROR: Built Image banner contains dirty suffix: {banner}")
+if expected_uts and f"Linux version {expected_uts} " not in banner:
+    sys.exit(f"ERROR: Built Image uname mismatch!\n  Expected: Linux version {expected_uts} ...\n  Actual  : {banner}")
+if expected_date and f"#1 SMP PREEMPT {expected_date}" not in banner:
+    sys.exit(f"ERROR: Built Image build date mismatch!\n  Expected: #1 SMP PREEMPT {expected_date}\n  Actual  : {banner}")
+print(f"[+] ARM64 Linux Image magic (ARMd) and exact stock banner verified:\n    {banner}")
 PY
 
   # 2. Verify 4K page size, ThinLTO, BBR & fragment options
